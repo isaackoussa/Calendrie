@@ -302,3 +302,27 @@ body:has(.player:not([hidden])) #toast{bottom:104px}
 .doc-body.ranged .s{opacity:.38;transition:opacity .3s}
 .doc-body.ranged .s.inrange,.doc-body.ranged .s.current,.doc-body.ranged .s:hover{opacity:1}
 .doc-body.ranged .s.inrange{box-shadow:inset 3px 0 0 transparent}
+/* décor de fond : grande piste + coureur (bg.js) */
+.bgtrack{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden}
+.bgtrack svg{display:block}
+.bgtrack .bgt-tartan{fill:none;stroke:light-dark(color-mix(in srgb,var(--tartan) 15%,transparent),color-mix(in srgb,var(--tartan) 24%,transparent))}
+.bgtrack .bgt-grass{fill:light-dark(color-mix(in srgb,var(--grass) 7%,transparent),color-mix(in srgb,var(--grass) 12%,transparent))}
+.bgtrack .bgt-lane{fill:none;stroke:light-dark(#fff,#0f1311);stroke-width:1.5}
+.bgtrack .bgt-finish{stroke:light-dark(#fff,#2a312d);stroke-width:6;stroke-dasharray:6 6}
+.bgt-runner{opacity:.75}
+.bgt-body line{stroke:var(--ink);stroke-width:4.5;stroke-linecap:round}
+.bgt-body .head{fill:var(--ink)}.bgt-body .bib{fill:var(--volt);stroke:var(--ink);stroke-width:1}
+.bgt-runner .shadow{fill:var(--ink);opacity:.18}
+.bgt-body .torso{transform:rotate(12deg)}
+.bgt-body .leg,.bgt-body .shin{animation:stride .62s ease-in-out infinite alternate}
+.bgt-body .shin{transform-origin:0 13px;animation-name:knee}
+.bgt-body .arm{animation:swing .62s ease-in-out infinite alternate}
+.bgt-body .l2,.bgt-body .l2 .shin,.bgt-body .a2{animation-delay:-.62s}
+.bgt-body .a2 line,.bgt-body .l2 line{opacity:.55}
+.bgt-body{animation:bob .31s ease-in-out infinite alternate}
+@keyframes stride{from{transform:rotate(-38deg)}to{transform:rotate(32deg)}}
+@keyframes knee{from{transform:rotate(10deg)}to{transform:rotate(70deg)}}
+@keyframes swing{from{transform:translate(2px,-18px) rotate(45deg)}to{transform:translate(2px,-18px) rotate(-55deg)}}
+@keyframes bob{from{transform:translateY(0)}to{transform:translateY(-3px)}}
+.bgtrack.still .bgt-body,.bgtrack.still .bgt-body *{animation:none}
+.bgtrack.still .arm{transform:translate(2px,-18px) rotate(20deg)}

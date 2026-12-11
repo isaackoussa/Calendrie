@@ -40,6 +40,10 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Projet Claude par sujet** : on crée un projet sur claude.ai, on y met les docs (bouton de téléchargement) et les instructions (bouton copier), puis on colle son lien dans le sujet. Les liens « Expliquer » s’ouvrent alors dans ce projet ; la demande est aussi copiée dans le presse-papiers.
 - **Projet Claude par défaut** : variable Netlify `CLAUDE_PROJECT_URL` (ou Réglages). Les liens de projet Claude Code (`claude.ai/code/project/…`) sont acceptés.
 
+## Décor
+
+Une grande piste d'athlétisme vue du ciel est dessinée en fond de toute l'app, avec un coureur qui en fait le tour (`bg.js`). Elle se couche sur ordinateur et se met debout sur téléphone. Le coureur s'arrête si l'appareil demande moins d'animations.
+
 ## La partie exacte à apprendre
 
 Chaque doc est découpé sur ses vrais titres (Chapitre, Partie, 1.2…) au plus près d'une taille égale par séance. Chaque séance indique donc où commencer et où s'arrêter, par exemple « Du début jusqu'à « Chapitre 2 » (non inclus) · p. 1–2 ».
