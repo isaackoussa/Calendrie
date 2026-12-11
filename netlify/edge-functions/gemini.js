@@ -68,7 +68,10 @@ function message(err) {
 
 export default async (req) => {
   const url = new URL(req.url);
-  if (req.method === "GET" && url.searchParams.has("ping")) return json(200, { keys: keys().length, stream: true });
+  if (req.method === "GET" && url.searchParams.has("ping")) {
+    const proj = env("CLAUDE_PROJECT_URL").trim();
+    return json(200, { keys: keys().length, stream: true, claudeProject: /^https:\/\/claude\.ai\/[\w\/-]+$/.test(proj) ? proj : "" });
+  }
   if (!keys().length) return json(503, { error: "Aucune clé Gemini sur le serveur (variable GEMINI_API_KEYS)." });
   if (!sameSite(req)) return json(403, { error: "Accès réservé à l'app Calendrie." });
 

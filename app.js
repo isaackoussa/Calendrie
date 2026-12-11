@@ -83,7 +83,8 @@ async function gemini(contents, {json = false, system} = {}) {
   if (!out.trim()) throw new Error('Gemini n\'a rien renvoyé, réessaie.');
   return out;
 }
-const pingServer = () => fetch('/api/gemini?ping=1').then(r => r.ok ? r.json() : {}).then(j => { serverAI = +j.keys || 0; }).catch(() => {});
+let serverProj = ''; // projet Claude par défaut, réglé sur Netlify (CLAUDE_PROJECT_URL)
+const pingServer = () => fetch('/api/gemini?ping=1').then(r => r.ok ? r.json() : {}).then(j => { serverAI = +j.keys || 0; serverProj = j.claudeProject || ''; }).catch(() => {});
 const b64 = blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
 
 /* ---------- planification ---------- */
@@ -270,12 +271,12 @@ function vSubject(id) {
     <button data-act="ask" data-id="${esc(id)}" data-q="Prépare-moi la prochaine séance : points clés et 2 ressources fiables.">Prochaine séance</button></div>
     <form id="askf" data-id="${esc(id)}"><textarea id="q" placeholder="Ta question…" rows="2"></textarea>
     <div class="spread" style="margin-top:8px"><label class="small" style="display:flex;gap:6px;margin:0"><input type="checkbox" id="withFiles" style="width:auto"> Joindre les fichiers du sujet</label><button class="pri">Envoyer</button></div></form>
-  <h2>Projet Claude</h2>${projOf(s) ? `<p class="small">Lié : les liens « Expliquer » s'ouvrent dans <a href="${esc(s.claudeUrl)}" target="_blank" rel="noopener">ce projet</a>, avec tes docs déjà dedans.</p>`
+  <h2>Projet Claude</h2>${projOf(s) ? `<p class="small">Les liens « Expliquer » s'ouvrent dans <a href="${esc(projOf(s))}" target="_blank" rel="noopener">${PROJ_RE.test(s.claudeUrl || '') ? 'le projet de ce sujet' : 'ton projet Claude par défaut'}</a>. Pour que Claude ait tes cours, ajoute-y les docs <button class="link" data-act="projdocs" data-id="${esc(id)}">télécharger les docs</button> et les instructions <button class="link" data-act="projinstr" data-id="${esc(id)}">copier</button>. Un autre projet pour ce sujet ? Colle son lien ci-dessous.</p>`
     : `<ol class="steps small"><li>Sur Claude, crée un projet : <a href="https://claude.ai/projects" target="_blank" rel="noopener">claude.ai/projects</a> → « Créer un projet ».</li>
     <li>Ajoute tes docs dans « Fichiers du projet » ${docsOf(s).length ? `<button class="link" data-act="projdocs" data-id="${esc(id)}">${docsOf(s).length > 1 ? `télécharger les ${docsOf(s).length} docs` : 'télécharger le doc'}</button>` : ''}.</li>
     <li>Colle les instructions dans « Instructions du projet » <button class="link" data-act="projinstr" data-id="${esc(id)}">copier les instructions</button>.</li>
     <li>Copie le lien du projet (barre d'adresse) et colle-le ici.</li></ol>`}
-  <div class="row"><input id="projurl" placeholder="https://claude.ai/project/…" value="${esc(s.claudeUrl || '')}" style="flex:1 1 200px"><button data-act="projsave" data-id="${esc(id)}">${projOf(s) ? 'Mettre à jour' : 'Lier'}</button></div>
+  <div class="row"><input id="projurl" placeholder="https://claude.ai/project/…" value="${esc(s.claudeUrl || '')}" style="flex:1 1 200px"><button data-act="projsave" data-id="${esc(id)}">${PROJ_RE.test(s.claudeUrl || '') ? 'Mettre à jour' : 'Lier'}</button></div>
   <h2>Liens</h2><ul class="list">${(s.liens || []).map((l, i) => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a><button class="link" data-act="dellink" data-id="${esc(id)}" data-i="${i}">retirer</button></li>`).join('')}</ul>
   <form id="linkf" data-id="${esc(id)}" class="row"><input name="t" placeholder="Titre" style="flex:1 1 140px"><input name="u" type="url" placeholder="https://…" required style="flex:2 1 200px"><button>Ajouter</button></form>
   <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${f.lib ? 'doc lié · ' : ''}${esc(Math.ceil(f.taille / 1024))} Ko</span>${f.lib ? '' : `<button class="link" data-act="delfile" data-fid="${esc(f.id)}">supprimer</button>`}</li>`).join('')}</ul>
@@ -357,7 +358,10 @@ function docText(f, {force = false} = {}) {
 const CLAUDE_MAX = 7000; // longueur max du lien encodé (au-delà, l'extrait est raccourci)
 // Projet Claude lié à un sujet : les docs y sont déjà, donc le lien ouvre CE projet
 // avec une demande courte (le début du passage suffit à le retrouver).
-const projOf = s => s && /^https:\/\/claude\.ai\//.test(s.claudeUrl || '') ? s.claudeUrl : '';
+const PROJ_RE = /^https:\/\/claude\.ai\/(code\/)?project\/[\w-]+/;
+const defProj = () => PROJ_RE.test(set.proj || '') ? set.proj : serverProj;
+// projet du sujet s'il en a un, sinon le projet par défaut (Réglages ou Netlify)
+const projOf = s => (s && PROJ_RE.test(s.claudeUrl || '') ? s.claudeUrl : '') || defProj();
 const subjOfDoc = id => S.subjects.find(z => (z.docIds || []).includes(id));
 function claudeUrl(head, extrait = '', tail = '', proj = '') {
   if (proj) {
@@ -392,7 +396,7 @@ function copyAsk(url) { const q = new URL(url).searchParams.get('q'); if (q) cop
 // Clic sur un lien Claude : on montre la demande, puis « Copier et ouvrir Claude ».
 // Marche partout (projet, appli mobile) même si Claude ne pré-remplit pas le message.
 function claudeDlg(url) {
-  const u = new URL(url), q = u.searchParams.get('q') || '', proj = u.pathname.startsWith('/project/');
+  const u = new URL(url), q = u.searchParams.get('q') || '', proj = /\/project\//.test(u.pathname);
   claudeDlg.url = url; claudeDlg.q = q;
   dlg(`<h2 style="margin-top:0">Expliquer avec Claude</h2>
   <p class="small">${proj ? 'Ça s\'ouvre dans <b>ton projet Claude</b> lié à ce sujet (tes docs y sont déjà).' : 'Ça s\'ouvre dans <b>une nouvelle conversation</b> Claude, avec l\'extrait du cours dans la demande.'}
@@ -532,6 +536,9 @@ function vSettings() {
   <label for="key">Mes clés Gemini (facultatif)</label><textarea id="key" rows="3" autocomplete="off" spellcheck="false" placeholder="Une clé par ligne" style="font-family:ui-monospace,monospace;-webkit-text-security:disc">${esc(myKeys().join('\n'))}</textarea>
   <label for="model">Modèle</label><div class="row"><select id="model" style="flex:1"><option>${esc(set.model)}</option></select><button data-act="models">Lister les modèles</button></div>
   <div class="row" style="margin-top:14px"><button class="pri" data-act="savekey">Enregistrer</button><button data-act="testkey">Tester</button></div>
+  <h2>Projet Claude par défaut</h2>
+  <p class="small">Tous les liens « Expliquer » s'ouvrent dans ce projet (sauf un sujet qui a le sien).${serverProj && !PROJ_RE.test(set.proj || '') ? ' Projet du site déjà réglé : <a href="' + esc(serverProj) + '" target="_blank" rel="noopener">ouvrir</a>.' : ''}</p>
+  <div class="row"><input id="defproj" placeholder="https://claude.ai/project/… ou https://claude.ai/code/project/…" value="${esc(set.proj || '')}" style="flex:1 1 240px"><button data-act="defproj">Enregistrer</button></div>
   <h2>Planning automatique</h2>
   <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" id="auto" ${set.auto !== false ? 'checked' : ''} style="width:auto"> Quand j'ajoute un doc, créer tout de suite son planning d'étude</label>
   <div class="grid2"><div><label for="autoH">Heure des séances</label><input id="autoH" type="time" value="${esc(set.autoH || '18:00')}"></div><div><label for="autoD">Durée (min)</label><input id="autoD" type="number" min="15" max="240" value="${esc(set.autoD || 60)}"></div></div>
@@ -773,8 +780,10 @@ async function act(a, el) {
     if (a === 'claudego') { window.open(u.toString(), '_blank', 'noopener'); closeDlg(); }
     return copied.then(ok => toast(ok ? (a === 'claudego' ? 'Demande copiée. Dans Claude, colle-la si elle n\'est pas déjà écrite.' : 'Demande copiée.') : 'Copie impossible : sélectionne le texte et copie-le à la main.')); }
   if (a === 'projsave') { const s = subj(id), v = $('#projurl').value.trim();
-    if (v && !/^https:\/\/claude\.ai\/project\//.test(v)) return toast('Colle le lien d\'un projet Claude : il commence par https://claude.ai/project/');
+    if (v && !PROJ_RE.test(v)) return toast('Colle le lien d\'un projet Claude : https://claude.ai/project/… ou https://claude.ai/code/project/…');
     s.claudeUrl = v; await put('subjects', s); route(); return toast(v ? 'Projet Claude lié : les liens « Expliquer » s\'ouvrent maintenant dedans.' : 'Projet Claude retiré.'); }
+  if (a === 'defproj') { const v = $('#defproj').value.trim(); if (v && !PROJ_RE.test(v)) return toast('Ce n\'est pas un lien de projet Claude.'); set.proj = v; saveSet(); route();
+    return toast(v ? 'Projet par défaut enregistré.' : serverProj ? 'Le projet du site est utilisé.' : 'Plus de projet par défaut.'); }
   if (a === 'projinstr') { const s = subj(id); await copyText(projInstructions(s)); return toast('Instructions copiées : colle-les dans « Instructions du projet » sur Claude.'); }
   if (a === 'projdocs') { const s = subj(id), docs = docsOf(s); if (!docs.length) return toast('Aucun doc lié à ce sujet.');
     for (const [i, d] of docs.entries()) setTimeout(() => { const t = d.text; if (t && !/pdf/.test(d.type)) download(baseName(d.nom) + '.md', t, 'text/markdown'); else { const l = document.createElement('a'); l.href = URL.createObjectURL(d.blob); l.download = d.nom; document.body.append(l); l.click(); l.remove(); } }, i * 400);
