@@ -1,0 +1,21 @@
+{
+  "name": "calendrie",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@mintplex-labs/piper-tts-web": "1.0.5",
+    "katex": "^0.19.1",
+    "mammoth": "^1.13.0",
+    "onnxruntime-web": "1.31.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "engines": {
+    "node": ">=20.12"
+  }
+}

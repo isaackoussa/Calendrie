@@ -217,3 +217,62 @@ textarea.big{min-height:44vh;font-size:16px;line-height:1.6}
 @keyframes scan{to{top:calc(100% - 3px)}}
 @keyframes lines{from{background:#cfd6cc}to{background:var(--grass)}}
 @media(prefers-reduced-motion:reduce){.top,.runner circle,button.go::after,.drop,.dsheet,.dsheet *{animation:none!important}}
+
+/* ---------- lecteur de docs (repris de Lumen) : chaque phrase est une foulée ---------- */
+.reader{max-width:780px;margin:0 auto;padding-bottom:140px}
+.reader .back{display:inline-block;font-weight:600;text-decoration:none;margin-bottom:14px;color:var(--mute)}
+.reader .back:hover{color:var(--tartan)}
+.rtitle{font-size:clamp(30px,5vw,48px);overflow-wrap:anywhere}
+.rbar{margin:14px 0 18px;align-items:center}
+#readBtn{display:inline-flex;align-items:center;gap:8px}
+#readBtn svg{width:16px;height:16px;fill:currentColor}
+#readBtn.on svg{animation:pulse 1.2s ease-in-out infinite}
+.progress-line{height:6px;background:var(--line);border-radius:999px;overflow:hidden;position:sticky;top:64px;z-index:2;
+  background-image:repeating-linear-gradient(90deg,transparent 0 calc(10% - 2px),light-dark(#fff,#0f1311) calc(10% - 2px) 10%)}
+.progress-line div{height:100%;width:0;background:var(--tartan);transition:width .35s cubic-bezier(.2,.8,.2,1)}
+.doc-body{font:18px/1.8 Barlow,system-ui,sans-serif;padding:26px 0 0;outline:none;overflow-wrap:break-word}
+.doc-body p{margin:0 0 1.05em}
+.doc-body h3{font-size:1.5em;margin:1.5em 0 .5em;font-style:italic}
+.doc-body .s{cursor:pointer;border-radius:4px;padding:1px 0;transition:background .2s,box-shadow .2s;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.doc-body .s:hover{background:color-mix(in srgb,var(--volt) 40%,transparent)}
+.doc-body .s.current{background:var(--volt);color:var(--voltInk);box-shadow:0 0 0 3px var(--volt)}
+.doc-body .katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0}
+.warn{color:var(--tartan);font-weight:600}
+.extracting{color:var(--grass);font-weight:600}
+.extracting{animation:dim 1.4s ease-in-out infinite}
+@keyframes dim{50%{opacity:.45}}
+.k-Word{background:#2b5fb3;color:#fff}
+
+/* barre audio : fixée en bas, au-dessus des onglets sur téléphone */
+.player{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);width:min(760px,calc(100% - 24px));z-index:7;
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:14px;padding:10px 14px 10px 18px;
+  background:#15181d;color:#fff;border-radius:18px;box-shadow:0 14px 40px -12px rgba(0,0,0,.5);animation:prise .4s cubic-bezier(.2,.8,.2,1)}
+.player[hidden]{display:none}
+.player::before{content:"";position:absolute;left:18px;right:18px;top:0;height:3px;border-radius:0 0 3px 3px;background:var(--tartan)}
+.pinfo{min-width:0}
+.ptitle{all:unset;cursor:pointer;display:block;font:700 15px/1.2 "Barlow Condensed",Barlow,sans-serif;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.psub{font-size:12px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pctl,.pext{display:flex;align-items:center;gap:6px}
+.player button{min-height:0}
+.pico,.pplay{all:unset;cursor:pointer;display:grid;place-items:center;border-radius:50%}
+.pico{width:34px;height:34px}.pico:hover{background:rgba(255,255,255,.12)}
+.pico svg,.pplay svg{width:18px;height:18px;fill:currentColor;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+.pplay{width:46px;height:46px;background:var(--volt);color:var(--voltInk);position:relative}
+.pplay .i-pause,.player[data-state=playing] .pplay .i-play,.player[data-state=loading] .pplay .i-play{display:none}
+.player[data-state=playing] .pplay .i-pause{display:block}
+.pplay .spin{display:none;position:absolute;inset:-4px;border-radius:50%;border:3px solid transparent;border-top-color:var(--volt);animation:spin .8s linear infinite}
+.player[data-state=loading] .pplay .spin{display:block}
+.player .chip{all:unset;cursor:pointer;font:700 13px/1 Barlow,sans-serif;padding:7px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.25)}
+.player .chip:hover{border-color:var(--volt);color:var(--volt)}
+:focus-visible.pico,:focus-visible.pplay,.player .chip:focus-visible,.ptitle:focus-visible{outline:2px solid var(--volt);outline-offset:2px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes prise{from{opacity:0;transform:translate(-50%,18px)}}
+@media(max-width:600px){
+  .player{bottom:76px;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 12px}
+  .pext{grid-column:1/-1;justify-content:flex-end;margin-top:-4px}
+  .doc-body{font-size:17px}
+  .progress-line{top:56px}
+}
+@media(prefers-reduced-motion:reduce){.player,#readBtn.on svg,.extracting{animation:none}}
+body:has(.player:not([hidden])) #toast{bottom:104px}
+@media(max-width:600px){body:has(.player:not([hidden])) #toast{bottom:200px}}

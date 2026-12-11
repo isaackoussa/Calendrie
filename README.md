@@ -27,3 +27,18 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - Les données sont stockées **dans le navigateur** (IndexedDB). Il n'y a pas de synchronisation automatique entre appareils pour l'instant : utilise la sauvegarde.
 - Les notifications ne partent que si l'application est ouverte ou installée. Pour des rappels fiables partout, utilise l'export Google Agenda.
 - Sur iPhone, les notifications demandent d'ajouter l'application à l'écran d'accueil (iOS 16.4 ou plus récent).
+
+## Lecture des docs (reprise de Lumen)
+
+- **Extraction dans le navigateur** : PDF via pdf.js (lignes recollées en paragraphes), Word (.docx) via mammoth, texte/Markdown/HTML directement, photos et PDF scannés transcrits par Gemini (formules en LaTeX, notation actuarielle conservée). Le texte est gardé avec le doc.
+- **Lecteur** (`#lire-<id>`) : chaque phrase est cliquable, la phrase lue est surlignée et suivie à l'écran, barre de progression, reprise là où on s'était arrêté, formules affichées avec KaTeX.
+- **Voix** : Piper (voix naturelles gratuites calculées sur l'appareil, téléchargées une fois) ou voix du navigateur ; vitesse, choix de la voix, touches Espace / ← / →.
+- Le planning et l'assistant travaillent sur le texte extrait.
+
+## Clés Gemini (bascule automatique)
+
+- Fonction Netlify `netlify/functions/gemini.mjs` (`/api/gemini`) : lit `GEMINI_API_KEYS` (plusieurs clés séparées par des virgules), passe à la clé suivante sur 429/403/5xx, met de côté une clé épuisée (1 min, ou 1 h si limite du jour), puis essaie un modèle plus léger si toutes le sont.
+- Les clés perso dans Réglages (une par ligne) passent en premier, avec la même bascule.
+- Le quota gratuit est par projet Google : des clés du même projet partagent la même limite.
+
+Build : `npm install && npm run build` prépare `vendor/` (pdf.js, mammoth, KaTeX, Piper + onnxruntime).

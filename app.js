@@ -19,7 +19,7 @@ const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
 /* ---------- réglages ---------- */
-const set = Object.assign({key: '', model: 'gemini-2.5-flash', lead: 15, notif: false},
+const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false},
   (() => { try { return JSON.parse(localStorage.getItem('calendrie.set')) || {}; } catch { return {}; } })());
 const saveSet = () => { try { localStorage.setItem('calendrie.set', JSON.stringify(set)); } catch {} };
 
@@ -45,18 +45,39 @@ const subj = id => S.subjects.find(x => x.id === id);
 const sessOf = id => S.sessions.filter(x => x.subjectId === id).sort((a, b) => `${a.date}${a.heure}`.localeCompare(`${b.date}${b.heure}`));
 const studyOf = id => sessOf(id).filter(x => x.type === 'etude').sort((a, b) => a.ordre - b.ordre);
 
-/* ---------- Gemini ---------- */
+/* ---------- Gemini ----------
+   Deux sources de clés, essayées dans l'ordre :
+   1. tes clés perso (Réglages, une ou plusieurs) : on bascule sur la suivante si l'une est épuisée ;
+   2. le relais du site (/api/gemini) : plusieurs clés gardées sur le serveur, même bascule. */
+const myKeys = () => [...new Set(String(set.key || '').split(/[\s,;]+/).filter(Boolean))];
+let serverAI = 0; // nombre de clés du relais (0 = pas de relais)
+const aiOn = () => myKeys().length > 0 || serverAI > 0;
+const gText = j => ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('');
 async function gemini(contents, {json = false, system} = {}) {
-  if (!set.key) throw new Error('Ajoute ta clé Gemini (gratuite) dans Réglages.');
   const body = {contents};
   if (system) body.systemInstruction = {parts: [{text: system}]};
   if (json) body.generationConfig = {responseMimeType: 'application/json'};
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(set.model)}:generateContent`,
-    {method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': set.key}, body: JSON.stringify(body)});
+  const keys = myKeys(); let last = null;
+  if (keys.length) {
+    const start = (gemini.k = (gemini.k || 0) + 1) % keys.length;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[(start + i) % keys.length];
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(set.model)}:generateContent`,
+        {method: 'POST', headers: {'Content-Type': 'application/json', 'x-goog-api-key': key}, body: JSON.stringify(body)});
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return gText(j);
+      const m = (j.error && j.error.message) || `Erreur ${r.status}`;
+      last = new Error(m + (r.status === 404 ? ' : modèle introuvable, choisis-en un autre dans Réglages.' : ''));
+      if (!(r.status === 429 || r.status === 403 || r.status >= 500 || (r.status === 400 && /api.?key/i.test(m)))) throw last;
+    }
+  }
+  if (!serverAI) throw last || new Error('Ajoute ta clé Gemini (gratuite) dans Réglages.');
+  const r = await fetch('/api/gemini', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: set.model, body})});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j.error && j.error.message) || `Erreur ${r.status}` + (r.status === 404 ? ' : modèle introuvable, choisis-en un autre dans Réglages.' : ''));
-  return ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map(p => p.text || '').join('');
+  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
+  return gText(j);
 }
+const pingServer = () => fetch('/api/gemini?ping=1').then(r => r.ok ? r.json() : {}).then(j => { serverAI = +j.keys || 0; }).catch(() => {});
 const b64 = blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
 
 /* ---------- planification ---------- */
@@ -88,7 +109,7 @@ async function schedule(s, from) {
 const libDocs = () => S.files.filter(f => f.lib).sort((a, b) => (b.cree || 0) - (a.cree || 0));
 const docsOf = s => (s.docIds || []).map(id => S.files.find(f => f.id === id)).filter(Boolean);
 const baseName = n => String(n).replace(/\.[a-z0-9]{1,5}$/i, '');
-const docKind = t => /pdf/.test(t) ? 'PDF' : /^image\//.test(t) ? 'Image' : /^text\//.test(t) ? 'Texte' : 'Fichier';
+const docKind = t => /pdf/.test(t) ? 'PDF' : /word|officedocument/.test(t) ? 'Word' : /^image\//.test(t) ? 'Image' : /^text\//.test(t) ? 'Texte' : 'Fichier';
 function fallbackPlan(s, n) {
   const docs = docsOf(s);
   if (docs.length) {
@@ -105,8 +126,9 @@ function fallbackPlan(s, n) {
 async function aiPlan(s, n) {
   const docs = docsOf(s), parts = []; let tot = 0;
   for (const [i, d] of docs.entries()) {
-    if (/^text\//.test(d.type)) parts.push({text: `--- Document ${i + 1} : ${d.nom} ---\n${(await d.blob.text()).slice(0, 200000)}`});
-    else if (/^(application\/pdf|image\/)/.test(d.type) && (tot += d.taille) < 18e6) parts.push({inline_data: {mime_type: d.type, data: await b64(d.blob)}});
+    const t = await docText(d);
+    if (t) parts.push({text: `--- Document ${i + 1} : ${d.nom} ---\n${t.slice(0, 200000)}`});
+    else if (/^(application\/pdf|image\/)/.test(d.type) && (tot += d.taille) < (myKeys().length ? 18e6 : 4e6)) parts.push({inline_data: {mime_type: d.type, data: await b64(d.blob)}});
   }
   const docTxt = docs.length ? `\nDocuments joints (numérotés) : ${docs.map((d, i) => `${i + 1}. ${d.nom}`).join(' ; ')}.
 Le programme doit couvrir CES documents, dans un ordre logique. Pour chaque séance, ajoute "doc" (numéro du document à étudier) et "partie" (chapitre, section ou pages précises).` : '';
@@ -125,7 +147,7 @@ Regroupe les séances en 3 à 6 modules progressifs. Ressources : 0 à 2 par sé
 async function buildPlan(s, useAI) {
   const n = Math.min(Math.max(studyDays(s, s.debut).length, 1), 150);
   let mods, ai = false;
-  if (useAI && set.key) { try { mods = await aiPlan(s, n); ai = true; } catch (e) { toast('Gemini : ' + e.message + ' — plan simple utilisé.'); } }
+  if (useAI && aiOn()) { try { mods = await aiPlan(s, n); ai = true; } catch (e) { toast('Gemini : ' + e.message + ' — plan simple utilisé.'); } }
   if (!mods) mods = fallbackPlan(s, n);
   const old = sessOf(s.id).filter(x => !x.fait);
   await delMany('sessions', old.map(x => x.id)); S.sessions = S.sessions.filter(x => !old.includes(x));
@@ -242,13 +264,13 @@ function vDocs() {
   const docs = libDocs(), sel = S.sel || (S.sel = new Set());
   return `<div class="spread"><div><p class="kick">Ta bibliothèque</p><h1>Mes <em>docs</em></h1></div><button data-act="docedit">Écrire un doc</button></div>
   <p class="lead">Dépose tes cours, polycopiés ou notes. Coche ceux que tu veux réviser : Gemini les lit et fait le planning d'étude à partir de leur contenu.</p>
-  <label class="drop" id="drop"><input type="file" multiple hidden data-libupload accept=".pdf,.txt,.md,.csv,image/*,application/pdf,text/*">
-  <span class="dsheet" aria-hidden="true"><i></i><i></i><i></i></span><b>Glisse tes fichiers ici</b><span class="muted small">ou touche pour choisir · PDF, images, texte</span></label>
+  <label class="drop" id="drop"><input type="file" multiple hidden data-libupload accept=".pdf,.docx,.txt,.md,.csv,.html,.htm,.json,image/*,application/pdf,text/*">
+  <span class="dsheet" aria-hidden="true"><i></i><i></i><i></i></span><b>Glisse tes fichiers ici</b><span class="muted small">ou touche pour choisir · PDF, Word, images, texte</span></label>
   ${docs.length ? `<ul class="docs">${docs.map(d => { const used = S.subjects.filter(z => (z.docIds || []).includes(d.id));
     return `<li class="doc ${sel.has(d.id) ? 'sel' : ''}"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}" ${sel.has(d.id) ? 'checked' : ''}><span class="kind k-${esc(docKind(d.type))}">${esc(docKind(d.type))}</span></label>
-    <a href="#" class="dname" data-act="openfile" data-fid="${esc(d.id)}">${esc(d.nom)}</a>
-    <span class="muted small">${esc(Math.max(1, Math.ceil(d.taille / 1024)))} Ko${used.length ? ` · planifié dans ${used.map(z => esc(z.nom)).join(', ')}` : ''}</span>
-    <span class="row">${/^text\//.test(d.type) ? `<button class="link" data-act="docedit" data-id="${esc(d.id)}">modifier</button>` : ''}<button class="link" data-act="docdel" data-id="${esc(d.id)}">supprimer</button></span></li>`; }).join('')}</ul>`
+    <a href="#lire-${esc(d.id)}" class="dname">${esc(d.nom)}</a>
+    <span class="muted small">${d.etat === 'lecture' ? '<span class="extracting">lecture du doc…</span>' : d.err ? `<span class="warn">${esc(d.err)}</span>` : d.text != null ? `${esc(d.kind || docKind(d.type))}${d.pages ? ` · ${d.pages} p.` : ''} · ~${esc(fmtMinutes(d.text.length))} d'écoute` : `${esc(Math.max(1, Math.ceil(d.taille / 1024)))} Ko`}${used.length ? ` · planifié dans ${used.map(z => esc(z.nom)).join(', ')}` : ''}</span>
+    <span class="row"><a class="link" href="#lire-${esc(d.id)}">lire</a>${/^text\//.test(d.type) ? `<button class="link" data-act="docedit" data-id="${esc(d.id)}">modifier</button>` : ''}<button class="link" data-act="docdel" data-id="${esc(d.id)}">supprimer</button></span></li>`; }).join('')}</ul>`
     : `<div class="empty"><p>Aucun doc pour l'instant. Ajoute un PDF de cours ou écris tes notes : ils pourront devenir un planning d'étude.</p></div>`}
   <div class="planbar ${sel.size ? 'on' : ''}"><span><b>${sel.size}</b> doc${sel.size > 1 ? 's' : ''} sélectionné${sel.size > 1 ? 's' : ''}</span><button class="go" data-act="plandocs" ${sel.size ? '' : 'disabled'}>Faire mon planning d'étude</button></div>`;
 }
@@ -262,14 +284,150 @@ function docEditor(id) {
   fill();
 }
 async function addLibFiles(list) {
-  for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now()}; await put('files', f); S.files.push(f); }
-  route(); toast(list.length > 1 ? `${list.length} docs ajoutés.` : 'Doc ajouté.');
+  const added = [];
+  for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now(), etat: 'lecture'}; await put('files', f); S.files.push(f); added.push(f); }
+  route(); toast(list.length > 1 ? `${list.length} docs ajoutés, lecture en cours…` : 'Doc ajouté, lecture en cours…');
+  for (const f of added) { await docText(f); if (/^(docs|lire-)/.test(location.hash.slice(1))) route(); }
 }
+/* ---------- lecture des docs (même chaîne que Lumen) ----------
+   PDF → pdf.js (paragraphes recollés), Word → mammoth, texte/HTML → direct,
+   photos et PDF scannés → transcription par Gemini. Le texte est gardé avec le doc. */
+const OCR_PROMPT = "Transcris fidèlement tout le texte de ce document, dans l'ordre de lecture, sans rien résumer ni commenter. Sépare les paragraphes par une ligne vide. Pour un tableau, écris une ligne par rangée. Écris chaque formule mathématique, équation ou expression scientifique en LaTeX : $…$ dans une phrase, $$…$$ pour une formule seule sur sa ligne (fractions avec \\frac, puissances, indices, racines, sommes, intégrales, lettres grecques…). En notation actuarielle, garde exactement les symboles : indices à gauche {}_{t}p_{x}, {}_{m|}q_{x}, durées \\angl{n} (ex. \\ddot{a}_{x:\\angl{n}}, A^{1}_{x:\\angl{n}}), barres (\\bar{A}_x), exposants (i^{(m)}). Ne renvoie que la transcription.";
+const ocr = (mediaType, data) => gemini([{role: 'user', parts: [{inline_data: {mime_type: mediaType, data}}, {text: OCR_PROMPT}]}]);
+const fmtMinutes = chars => { const m = Math.max(1, Math.round(chars / 900)); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`; };
+const extracting = new Map();
+function docText(f, {force = false} = {}) {
+  if (f.text != null && !force) return Promise.resolve(f.text);
+  if (extracting.has(f.id)) return extracting.get(f.id);
+  const p = (async () => {
+    f.etat = 'lecture'; delete f.err;
+    try {
+      const file = f.blob instanceof File ? f.blob : new File([f.blob], f.nom, {type: f.type});
+      const r = await window.Extract.extractFile(file, {ocr: aiOn() ? ocr : null, forceOcr: force && aiOn(), progress: m => { const x = $('#readProg'); if (x) x.textContent = m; }});
+      Object.assign(f, {text: r.text || '', kind: r.kind, pages: r.pages || null});
+      if (!f.text.trim()) f.err = 'Aucun texte trouvé dans ce doc.';
+    } catch (e) { f.text = null; f.err = e.message || 'Lecture impossible.'; }
+    delete f.etat; await put('files', f); extracting.delete(f.id); return f.text;
+  })();
+  extracting.set(f.id, p); return p;
+}
+/* ---------- lecteur (comme Lumen) : phrases cliquables, voix, surlignage ---------- */
+const narrator = new window.Narrator();
+const {sentences, detectLang, rankVoices} = window.NarratorUtil;
+const R = {doc: null, playing: null};
+const POS = (() => { try { return JSON.parse(localStorage.getItem('calendrie.pos')) || {}; } catch { return {}; } })();
+const savePos = () => { try { localStorage.setItem('calendrie.pos', JSON.stringify(POS)); } catch {} };
+const mt = t => window.MathText ? window.MathText.renderInline(t) : esc(t);
+const fmtRate = r => `${Math.round(r * 100) / 100}×`.replace('.', ',');
+function vReader(id) {
+  const d = S.files.find(f => f.id === id);
+  if (!d) return `<p>Ce doc n'existe plus. <a href="#docs">Retour aux docs</a></p>`;
+  const used = S.subjects.filter(z => (z.docIds || []).includes(d.id));
+  return `<div class="reader"><a href="#docs" class="back">← Mes docs</a>
+  <p class="kick">Lecture${used.length ? ` · ${used.map(z => esc(z.nom)).join(', ')}` : ''}</p><h1 class="rtitle">${esc(baseName(d.nom))}</h1>
+  <p class="muted small" id="docMeta"></p>
+  <div class="row rbar"><button class="go" id="readBtn" data-act="read"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Écouter</span></button>
+  <button data-act="voice">Voix et vitesse</button><button data-act="openfile" data-raw="1" data-fid="${esc(d.id)}">Fichier original</button>
+  ${/pdf|image/.test(d.type) ? `<button class="link" data-act="reocr" data-id="${esc(d.id)}" title="Pour les formules ou un PDF mal lu">Relire avec Gemini (formules)</button>` : ''}</div>
+  <div class="progress-line"><div id="docProgress"></div></div>
+  <article class="doc-body" id="docBody" tabindex="0"><p class="muted" id="readProg">Lecture du doc…</p></article></div>`;
+}
+async function openReader(id) {
+  const d = S.files.find(f => f.id === id); if (!d) return;
+  const text = await docText(d);
+  if (location.hash.slice(1) !== 'lire-' + id) return;
+  if (!text) { $('#docBody').innerHTML = `<p class="warn">${esc(d.err || 'Lecture impossible.')}</p>${aiOn() ? '' : '<p class="muted small">Les photos et PDF scannés demandent Gemini (Réglages).</p>'}`; return; }
+  buildReader({id: d.id, title: baseName(d.nom), kind: d.kind || docKind(d.type), pages: d.pages, text});
+}
+function buildReader(doc) {
+  const lang = detectLang(doc.text), body = $('#docBody');
+  body.innerHTML = ''; body.lang = lang;
+  const sents = [], re = /\S[\s\S]*?(?=\n\s*\n|$)/g, frag = document.createDocumentFragment(); let m;
+  const MT = window.MathText;
+  while ((m = re.exec(doc.text))) {
+    const para = m[0], pStart = m.index;
+    const isHeading = para.length < 90 && !/[.!?,;:]$/.test(para.trim()) && !para.includes('\n') && para.split(' ').length < 12;
+    const p = document.createElement(isHeading ? 'h3' : 'p');
+    const withMath = MT && MT.hasMath(para);
+    const masked = withMath ? para.replace(new RegExp(MT.MATH_RE.source, 'g'), f => 'x'.repeat(f.length)) : para;
+    for (const s of sentences(masked, lang)) {
+      const raw = para.slice(s.index, s.index + s.text.length);
+      const span = document.createElement('span'); span.className = 's';
+      if (withMath) span.innerHTML = mt(raw); else span.textContent = raw;
+      span.dataset.i = sents.length;
+      sents.push({text: raw.replace(/\s+/g, ' '), start: pStart + s.index, end: pStart + s.index + raw.length, el: span});
+      p.append(span);
+    }
+    frag.append(p);
+  }
+  body.append(frag);
+  R.doc = {...doc, lang, sents};
+  $('#docMeta').textContent = `${doc.kind}${doc.pages ? ` · ${doc.pages} page${doc.pages > 1 ? 's' : ''}` : ''} · ${doc.text.length.toLocaleString('fr-FR')} caractères · ~${fmtMinutes(doc.text.length)} d'écoute`;
+  const pos = POS[doc.id] || 0;
+  if (R.playing && R.playing.kind === 'doc' && R.playing.id === doc.id) markCurrent(narrator.index, false); else markCurrent(pos, false);
+  updateReadBtn();
+  if (pos > 0 && sents[pos]) sents[pos].el.scrollIntoView({block: 'center'});
+}
+function playDoc(start) {
+  const d = R.doc; if (!d) return;
+  if (!R.playing || R.playing.kind !== 'doc' || R.playing.id !== d.id) {
+    narrator.load(d.sents.map(s => ({text: s.text})), {title: d.title, lang: d.lang}, start != null ? start : (POS[d.id] || 0));
+    R.playing = {kind: 'doc', id: d.id};
+  } else if (start != null) narrator.setIndex(start);
+  narrator.playFrom(start != null ? start : narrator.index);
+}
+function readBtn() {
+  if (R.playing && R.playing.kind === 'doc' && R.doc && R.playing.id === R.doc.id && narrator.state !== 'idle') narrator.toggle(); else playDoc();
+}
+function updateReadBtn() {
+  const b = $('#readBtn span'); if (!b || !R.doc) return;
+  const active = R.playing && R.playing.kind === 'doc' && R.playing.id === R.doc.id;
+  const playing = active && (narrator.state === 'playing' || narrator.state === 'loading');
+  b.textContent = playing ? 'Pause' : active || (POS[R.doc.id] || 0) > 0 ? 'Reprendre' : 'Écouter';
+  $('#readBtn').classList.toggle('on', !!playing);
+}
+let lastMarked = null;
+function markCurrent(i, scroll = true) {
+  const d = R.doc; if (!d || !document.contains(d.sents[0] && d.sents[0].el)) return;
+  if (lastMarked) lastMarked.classList.remove('current');
+  const s = d.sents[i]; if (!s) return;
+  s.el.classList.add('current'); lastMarked = s.el;
+  $('#docProgress').style.width = `${((i + 1) / d.sents.length) * 100}%`;
+  if (scroll && narrator.settings.follow !== false) {
+    const r = s.el.getBoundingClientRect(), bottom = innerHeight - ($('#player').offsetHeight || 0) - 90;
+    if (r.top < 110 || r.bottom > bottom) s.el.scrollIntoView({block: 'center', behavior: RM.matches ? 'auto' : 'smooth'});
+  }
+}
+const engineLabel = () => ({piper: 'voix naturelle Piper', browser: 'voix du navigateur'})[narrator.settings.engine] || '';
+function voiceDlg() {
+  const st = narrator.settings, lang = (R.doc && R.doc.lang) || narrator.lang || 'fr';
+  const engines = []; if (window.PiperInfo.supported) engines.push(['piper', 'Voix naturelles gratuites (Piper, sur l\'appareil)']); engines.push(['browser', 'Voix du navigateur (gratuit, instantané)']);
+  if (!engines.some(([k]) => k === st.engine)) narrator.set({engine: engines[0][0]});
+  narrator.lang = lang;
+  let voices, hint;
+  if (st.engine === 'browser') {
+    const best = narrator.browserVoiceFor();
+    voices = `<option value="auto" ${st.voice === 'auto' ? 'selected' : ''}>Automatique (meilleure voix)</option>` + rankVoices(lang).map(v => `<option value="${esc(v.name)}" ${v.name === st.voice ? 'selected' : ''}>${esc(v.name)} — ${esc(v.lang)}</option>`).join('');
+    hint = best ? `Voix automatique : ${best.name}. Astuce : dans Edge, les voix « Natural » sont excellentes ; sur iPhone, choisis une voix « Améliorée ».` : 'Aucune voix trouvée sur cet appareil.';
+  } else {
+    const cur = narrator.premiumVoiceFor(null, {});
+    voices = window.PiperInfo.voices.map(v => `<option value="${esc(v.id)}" ${v.id === cur ? 'selected' : ''}>${esc(v.name)} · ${v.size} Mo</option>`).join('');
+    hint = 'Gratuit et sans compte : la voix est calculée sur ton appareil. Elle est téléchargée une seule fois (30 à 75 Mo). Si le texte est dans une autre langue, la voix de cette langue est prise automatiquement.';
+  }
+  dlg(`<h2 style="margin-top:0">Voix et lecture</h2>
+  <label for="engineSel">Moteur de voix</label><select id="engineSel">${engines.map(([k, l]) => `<option value="${k}" ${k === narrator.settings.engine ? 'selected' : ''}>${l}</option>`).join('')}</select>
+  <label for="voiceSel">Voix de lecture</label><select id="voiceSel">${voices}</select><p class="muted small">${esc(hint)}</p>
+  <label for="rateRange">Vitesse : <b id="rateVal">${fmtRate(st.rate)}</b></label><input type="range" id="rateRange" min="0.6" max="2.5" step="0.05" value="${st.rate}">
+  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" id="followChk" ${st.follow !== false ? 'checked' : ''} style="width:auto"> Faire défiler le texte pendant la lecture</label>
+  <div class="row" style="margin-top:16px"><button type="button" data-act="testvoice">Tester la voix</button><button class="pri" type="button" data-act="close">Terminé</button></div>`);
+}
+
 function vSettings() {
   return `<h1>Réglages</h1>
   <h2>Assistant Gemini</h2>
-  <p class="small">Crée une clé gratuite sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (aucune carte demandée), puis colle-la ici. Elle reste dans ce navigateur.</p>
-  <label for="key">Clé API Gemini</label><input id="key" type="password" autocomplete="off" value="${esc(set.key)}">
+  <p class="small">${serverAI ? `<b>Prêt sans rien faire :</b> le site a ${serverAI} clé${serverAI > 1 ? 's' : ''} Gemini et passe tout seul à la suivante quand l'une atteint sa limite gratuite.` : 'Aucune clé sur le serveur ici : ajoute la tienne ci-dessous.'}</p>
+  <p class="small">Tu peux aussi coller tes propres clés (gratuites sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>), une par ligne. Elles passent en premier, restent dans ce navigateur, et l'app bascule de l'une à l'autre. Pour plus de quota, prends-les dans des projets Google différents.</p>
+  <label for="key">Mes clés Gemini (facultatif)</label><textarea id="key" rows="3" autocomplete="off" spellcheck="false" placeholder="Une clé par ligne" style="font-family:ui-monospace,monospace;-webkit-text-security:disc">${esc(myKeys().join('\n'))}</textarea>
   <label for="model">Modèle</label><div class="row"><select id="model" style="flex:1"><option>${esc(set.model)}</option></select><button data-act="models">Lister les modèles</button></div>
   <div class="row" style="margin-top:14px"><button class="pri" data-act="savekey">Enregistrer</button><button data-act="testkey">Tester</button></div>
   <h2>Rappels</h2>
@@ -308,11 +466,12 @@ function burst(x = innerWidth / 2, y = innerHeight / 3) {
 }
 function route() {
   const h = (location.hash || '#aujourdhui').slice(1), entering = h !== S.lastHash; S.lastHash = h;
-  const v = h.startsWith('sujet-') ? 'sujets' : h;
+  const v = h.startsWith('sujet-') ? 'sujets' : h.startsWith('lire-') ? 'docs' : h;
   const paint = () => {
     document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
     const el = $('#view');
-    el.innerHTML = h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : h === 'docs' ? vDocs() : vToday();
+    if (!h.startsWith('lire-')) R.doc = null;
+    el.innerHTML = h.startsWith('lire-') ? vReader(h.slice(5)) : h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : h === 'docs' ? vDocs() : vToday();
     el.classList.toggle('enter', entering);
     if (entering && !RM.matches) {
       el.querySelectorAll('.day>li,.subjects>li,.col,.mod li,.journal,.list li,.doc,.side,h2').forEach(n => { n.classList.add('rv'); IO.observe(n); });
@@ -321,6 +480,7 @@ function route() {
     el.querySelectorAll('.track').forEach(tr => runTrack(tr, entering && !RM.matches));
     const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
     S.justDone = null;
+    if (h.startsWith('lire-')) openReader(h.slice(5));
   };
   if (entering && document.startViewTransition && !RM.matches) document.startViewTransition(paint); else paint();
 }
@@ -370,7 +530,7 @@ function newForm(docIds = []) {
   <div><label for="h">Heure de la séance</label><input id="h" type="time" name="heure" value="18:00" required></div><div><label for="du">Durée (min)</label><input id="du" type="number" name="duree" value="60" min="15" max="240" required></div>
   <div><label for="rv">Révision chaque jour (min)</label><input id="rv" type="number" name="revision" value="15" min="0" max="90"></div></div>
   <label>Jours d'étude</label><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="j" value="${d}" ${d > 0 && d < 6 ? 'checked' : ''}>${JOURS[d]}</label>`).join('')}</div>
-  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="ai" ${set.key ? 'checked' : 'disabled'} style="width:auto"> ${docs.length ? 'Gemini lit mes docs et fait le programme' : 'Faire le programme avec Gemini'} ${set.key ? '' : `<span class="muted small">(ajoute ta clé dans Réglages${docs.length ? ' ; sans elle, les docs sont découpés en parties égales' : ''})</span>`}</label>
+  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="ai" ${aiOn() ? 'checked' : 'disabled'} style="width:auto"> ${docs.length ? 'Gemini lit mes docs et fait le programme' : 'Faire le programme avec Gemini'} ${aiOn() ? '' : `<span class="muted small">(ajoute ta clé dans Réglages${docs.length ? ' ; sans elle, les docs sont découpés en parties égales' : ''})</span>`}</label>
   <div class="row" style="margin-top:18px"><button class="pri" id="go">Ranger dans l'agenda</button><button type="button" data-act="close">Annuler</button></div></form>`);
 }
 async function createSubject(fd) {
@@ -414,7 +574,9 @@ Journal de l'utilisateur :\n${notes || '(vide)'}\nLiens enregistrés : ${(s.lien
   try {
     if ($('#withFiles') && $('#withFiles').checked) {
       const fs = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)].filter(f => /^(application\/pdf|image\/|text\/)/.test(f.type)); let tot = 0;
-      for (const f of fs) { if ((tot += f.taille) > 15e6) break; contents[contents.length - 1].parts.unshift({inline_data: {mime_type: f.type, data: await b64(f.blob)}}); }
+      for (const f of fs) { const t = f.lib ? await docText(f) : (/^text\//.test(f.type) ? await f.blob.text() : '');
+        if (t) { contents[contents.length - 1].parts.unshift({text: `--- ${f.nom} ---\n${t.slice(0, 150000)}`}); continue; }
+        if ((tot += f.taille) > (myKeys().length ? 15e6 : 4e6)) break; contents[contents.length - 1].parts.unshift({inline_data: {mime_type: f.type, data: await b64(f.blob)}}); }
     }
     s.chat.push({role: 'model', text: await gemini(contents, {system})});
   } catch (e) { s.chat.pop(); toast(e.message); }
@@ -448,13 +610,18 @@ async function act(a, el) {
   if (a === 'ask') return ask(id, el.dataset.q);
   if (a === 'explain') { const x = S.sessions.find(y => y.id === id); closeDlg(); location.hash = 'sujet-' + x.subjectId; route(); return ask(x.subjectId, `Explique-moi la séance « ${x.titre} » : ${x.contenu}` + (x.notes.flou ? ` Ce qui reste flou pour moi : ${x.notes.flou}` : '')); }
   if (a === 'dellink') { const s = subj(id); s.liens.splice(+el.dataset.i, 1); await put('subjects', s); return route(); }
-  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && /^text\//.test(f.type)) return docEditor(f.id); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
-  if (a === 'opendoc') { const f = S.files.find(y => y.id === id); if (!f) return toast('Ce doc a été supprimé.'); if (/^text\//.test(f.type)) return docEditor(f.id); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
+  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && !el.dataset.raw) { closeDlg(); location.hash = 'lire-' + f.id; return; } window.open(URL.createObjectURL(f.blob), '_blank'); return; }
+  if (a === 'read') return readBtn();
+  if (a === 'voice') return voiceDlg();
+  if (a === 'testvoice') { narrator.load([{text: 'Bonjour ! Je suis la voix qui va te lire tes cours. Est-ce que ce ton te convient ?'}], {title: 'Test de la voix', lang: 'fr'}); R.playing = {kind: 'test'}; return narrator.playFrom(0); }
+  if (a === 'reocr') { const f = S.files.find(y => y.id === id); if (!aiOn()) return toast('Il faut Gemini pour transcrire.'); $('#docBody').innerHTML = '<p class="muted" id="readProg">Gemini transcrit le doc page par page…</p>'; await docText(f, {force: true}); return route(); }
+  if (a === 'opendoc') { const f = S.files.find(y => y.id === id); if (!f) return toast('Ce doc a été supprimé.'); closeDlg(); location.hash = 'lire-' + f.id; return; }
   if (a === 'delfile') { await del('files', el.dataset.fid); S.files = S.files.filter(f => f.id !== el.dataset.fid); return route(); }
-  if (a === 'savekey' || a === 'testkey') { set.key = $('#key').value.trim(); set.model = $('#model').value; saveSet(); if (a === 'savekey') return toast('Réglages enregistrés.');
-    el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast('Gemini répond, la clé fonctionne.'); } catch (e) { toast(e.message); } el.disabled = false; return; }
-  if (a === 'models') { set.key = $('#key').value.trim(); saveSet(); if (!set.key) return toast('Colle d\'abord ta clé.');
-    try { const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': set.key}}); const j = await r.json(); if (!r.ok) throw new Error(j.error && j.error.message);
+  if (a === 'savekey' || a === 'testkey') { set.key = $('#key').value; set.key = myKeys().join(','); set.model = $('#model').value; saveSet(); if (a === 'savekey') return toast('Réglages enregistrés.');
+    el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast(myKeys().length ? `Gemini répond (${myKeys().length} clé${myKeys().length > 1 ? 's' : ''} perso${serverAI ? ` + ${serverAI} du site` : ''}).` : `Gemini répond via les ${serverAI} clés du site.`); } catch (e) { toast(e.message); } el.disabled = false; return; }
+  if (a === 'models') { set.key = $('#key').value; set.key = myKeys().join(','); saveSet(); if (!aiOn()) return toast('Colle d\'abord ta clé.');
+    try { const k = myKeys()[0], r = k ? await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': k}}) : await fetch('/api/gemini');
+      const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || j.error);
       const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
       $('#model').innerHTML = ms.map(m => `<option ${m === set.model ? 'selected' : ''}>${esc(m)}</option>`).join(''); toast(ms.length + ' modèles trouvés. Choisis un « flash » pour le gratuit.'); } catch (e) { toast(e.message || 'Erreur'); } return; }
   if (a === 'notif') { if (!('Notification' in window)) return toast('Ce navigateur ne gère pas les notifications.');
@@ -519,7 +686,7 @@ document.addEventListener('submit', async e => {
       await createSubject(fd); S.sel = new Set(); }
     if (f.id === 'docf') { const txt = fd.get('texte'), nom = fd.get('titre').trim() + '.md', blob = new Blob([txt], {type: 'text/markdown'});
       let d = f.dataset.id && S.files.find(x => x.id === f.dataset.id);
-      if (d) Object.assign(d, {nom, blob, taille: blob.size}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now()}; S.files.push(d); }
+      if (d) Object.assign(d, {nom, blob, taille: blob.size, text: txt.trim(), kind: 'note'}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now(), text: txt.trim(), kind: 'note'}; S.files.push(d); }
       await put('files', d); closeDlg(); route(); toast('Doc enregistré.'); }
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
     if (f.id === 'linkf') { const s = subj(f.dataset.id), u = safeUrl(fd.get('u')); if (!u) return toast('Le lien doit commencer par https://'); s.liens.push({titre: fd.get('t') || u, url: u}); await put('subjects', s); route(); }
@@ -548,6 +715,51 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
 });
 window.addEventListener('hashchange', route);
+document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'engineSel') { narrator.set({engine: t.value}); voiceDlg(); }
+  if (t.id === 'voiceSel') narrator.settings.engine === 'browser' ? narrator.set({voice: t.value}) : narrator.set({premiumVoice: {...narrator.settings.premiumVoice, piper: {...(narrator.settings.premiumVoice.piper || {}), main: t.value}}});
+  if (t.id === 'rateRange') narrator.set({rate: +t.value});
+  if (t.id === 'followChk') narrator.set({follow: t.checked});
+});
+document.addEventListener('click', e => {
+  const s = e.target.closest && e.target.closest('#docBody .s');
+  if (s && !String(getSelection())) playDoc(+s.dataset.i);
+});
+// barre audio
+const player = $('#player');
+narrator.on('state', st => { player.hidden = st === 'idle' && !R.playing; player.dataset.state = st; updateReadBtn();
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = st === 'playing' ? 'playing' : 'paused'; });
+narrator.on('load', meta => { player.hidden = false; $('#playerTitle').textContent = meta.title || ''; $('#playerSub').textContent = ''; });
+narrator.on('item', i => {
+  $('#playerSub').textContent = `${i + 1} / ${narrator.items.length} · ${engineLabel()}`;
+  if (R.playing && R.playing.kind === 'doc') { if (R.doc && R.doc.id === R.playing.id) markCurrent(i); POS[R.playing.id] = i; savePos(); }
+});
+narrator.on('end', () => { if (R.playing && R.playing.kind === 'doc') { POS[R.playing.id] = 0; savePos(); } $('#playerSub').textContent = 'Terminé'; });
+narrator.on('stop', () => { R.playing = null; player.hidden = true; updateReadBtn(); });
+narrator.on('error', m => toast(m));
+const dl = {};
+narrator.on('download', ({voice, url, loaded, total}) => {
+  if (!url || !/\.onnx$/.test(url) || !total) return;
+  const name = ((window.PiperInfo.voices.find(v => v.id === voice) || {}).name || voice).split(' — ')[0];
+  if (loaded >= total) { delete dl[voice]; return toast(`Voix ${name} prête.`); }
+  if (!dl[voice] || Date.now() - dl[voice] > 700) { dl[voice] = Date.now(); toast(`Téléchargement de la voix ${name}… ${Math.round(loaded / total * 100)} % (une seule fois)`); }
+});
+narrator.on('settings', () => { $('#pRate').textContent = fmtRate(narrator.settings.rate); if (narrator.items.length) $('#playerSub').textContent = `${narrator.index + 1} / ${narrator.items.length} · ${engineLabel()}`; });
+narrator.on('voices', () => { if ($('#engineSel') && narrator.settings.engine === 'browser') voiceDlg(); });
+$('#pPlay').onclick = () => narrator.toggle(); $('#pPrev').onclick = () => narrator.prev(); $('#pNext').onclick = () => narrator.next(); $('#pStop').onclick = () => narrator.stop();
+const RATES = [0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2];
+$('#pRate').onclick = () => { const c = narrator.settings.rate; narrator.set({rate: RATES.find(r => r > c + 0.001) || RATES[0]}); };
+$('#pVoice').onclick = voiceDlg;
+$('#playerTitle').onclick = () => { if (R.playing && R.playing.kind === 'doc') location.hash = 'lire-' + R.playing.id; };
+$('#pRate').textContent = fmtRate(narrator.settings.rate);
+addEventListener('keydown', e => {
+  if (e.target.closest('input, textarea, select, [contenteditable]') || $('dialog[open]')) return;
+  if (e.code === 'Space' && (R.playing || R.doc)) { e.preventDefault(); R.playing ? narrator.toggle() : playDoc(); }
+  else if (e.key === 'ArrowRight' && R.playing) narrator.next();
+  else if (e.key === 'ArrowLeft' && R.playing) narrator.prev();
+});
 ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.add('over'); } }));
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d && !d.contains(e.relatedTarget)) d.classList.remove('over'); });
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (!d) return; e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) addLibFiles([...e.dataTransfer.files]); });
@@ -555,6 +767,7 @@ document.addEventListener('drop', e => { const d = e.target.closest && e.target.
 (async () => {
   try { DB = await openDB(); [S.subjects, S.sessions, S.files] = await Promise.all([all('subjects'), all('sessions'), all('files')]); }
   catch (e) { $('#view').innerHTML = '<p>Stockage indisponible dans ce navigateur (mode privé ?).</p>'; return; }
+  await Promise.race([pingServer(), new Promise(r => setTimeout(r, 2500))]);
   route(); checkReminders(); setInterval(checkReminders, 30000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

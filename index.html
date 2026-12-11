@@ -13,6 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,600;0,700;1,700;1,800&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -29,6 +30,20 @@
 <main id="view" class="band"><p>Chargement…</p></main>
 <dialog id="dlg"><div id="dlgBody"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="app.js"></script>
+<div class="player" id="player" hidden>
+  <div class="pinfo"><button class="ptitle" id="playerTitle" title="Revenir au doc"></button><div class="psub" id="playerSub"></div></div>
+  <div class="pctl">
+    <button class="pico" id="pPrev" aria-label="Phrase précédente" title="Phrase précédente"><svg viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z"/></svg></button>
+    <button class="pplay" id="pPlay" aria-label="Lecture / pause"><svg viewBox="0 0 24 24" class="i-play"><path d="M8 5v14l11-7z"/></svg><svg viewBox="0 0 24 24" class="i-pause"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg><span class="spin"></span></button>
+    <button class="pico" id="pNext" aria-label="Phrase suivante" title="Phrase suivante"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
+  </div>
+  <div class="pext"><button class="chip" id="pRate" title="Vitesse">1×</button><button class="chip" id="pVoice" title="Changer de voix">Voix</button>
+    <button class="pico" id="pStop" aria-label="Arrêter" title="Arrêter"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button></div>
+</div>
+<script src="/vendor/katex/katex.min.js" defer></script>
+<script src="math.js" defer></script>
+<script src="extract.js" defer></script>
+<script src="narrator.js" defer></script>
+<script src="app.js" defer></script>
 </body>
 </html>
