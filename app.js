@@ -13,7 +13,8 @@ const JOURS = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
 const fmtDay = s => parseD(s).toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'});
 const toMin = h => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
 const fromMin = m => `${pad(Math.floor(((m % 1440) + 1440) % 1440 / 60))}:${pad(((m % 60) + 60) % 60)}`;
-const COLORS = ['#2a3bd1', '#e4572e', '#0f9d76', '#9b3dd1', '#c98a00', '#1d8fd1'];
+const COLORS = ['#1f4fbf', '#d0343a', '#1d7a46', '#e07a1f', '#127c86', '#6b4a2f'];
+const COLOR_NAMES = ['Stylo bleu', 'Stylo rouge', 'Stylo vert', 'Orange', 'Turquoise', 'Crayon brun'];
 const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), 3200); };
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
@@ -124,21 +125,23 @@ async function buildPlan(s, useAI) {
 /* ---------- rendu ---------- */
 const evLine = x => { const s = subj(x.subjectId) || {couleur: '#888', nom: '?'};
   return `<li class="${x.fait ? 'done' : ''}" data-sess="${esc(x.id)}" style="--c:${esc(s.couleur)}"><span class="t">${esc(x.heure)}<small>${esc(x.duree)} min</small></span>
-  <span class="what"><span class="tag ${x.type === 'revision' ? 'rev' : ''}">${x.type === 'revision' ? 'Révision' : 'Étude'}</span><span class="muted small">${esc(s.nom)}</span><br><b>${esc(x.titre)}</b>${x.fait ? ' ✓' : ''}</span></li>`; };
+  <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}</span></li>`; };
 const progress = id => { const st = studyOf(id); return st.length ? Math.round(100 * st.filter(x => x.fait).length / st.length) : 0; };
 
 function vToday() {
   const t = today(), list = S.sessions.filter(x => x.date === t).sort((a, b) => a.heure.localeCompare(b.heure));
   const next = S.sessions.filter(x => x.date > t && x.date <= ymd(addDays(new Date(), 6))).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure));
-  if (!S.subjects.length) return `<h1>Bienvenue dans Calendrie</h1><p class="muted">Dis ce que tu veux apprendre : le programme se place tout seul dans ton calendrier, avec une révision chaque jour.</p>
-    <div class="empty"><p>Aucun sujet pour l'instant.</p><div class="row" style="justify-content:center"><button class="pri" data-act="new">Commencer un sujet</button><button data-act="demo">Charger un exemple</button></div></div>`;
+  if (!S.subjects.length) return `<h1>${esc(fmtDay(t))}</h1>
+    <div class="empty"><p>Ton cahier est vide. Écris ce que tu veux apprendre : les séances se rangent dans l'agenda, avec un quart d'heure de révision chaque jour.</p><div class="row"><button class="pri" data-act="new">Ajouter ce que je veux apprendre</button><button data-act="demo">Voir un exemple rempli</button></div></div>`;
+  const left = list.filter(x => !x.fait), mins = left.reduce((a, x) => a + x.duree, 0);
   return `<h1>${esc(fmtDay(t))}</h1>
-  ${list.length ? `<ul class="day">${list.map(evLine).join('')}</ul>` : `<div class="empty">Rien de prévu aujourd'hui. Profite-en pour relire ton journal.</div>`}
-  <h2>Cette semaine</h2>${next.length ? `<ul class="day">${next.map(x => evLine(x).replace('<span class="t">', `<span class="t"><small style="margin:0 0 4px">${esc(JOURS[parseD(x.date).getDay()])} ${esc(parseD(x.date).getDate())}</small>`)).join('')}</ul>` : '<p class="muted">Rien de prévu.</p>'}
+  <p class="sum">${list.length ? (left.length ? `Il te reste <b>${left.length} séance${left.length > 1 ? 's' : ''}</b>, soit ${mins} min.` : 'Tout est fait pour aujourd\'hui.') : 'Pas de séance aujourd\'hui.'}</p>
+  ${list.length ? `<ul class="day">${list.map(evLine).join('')}</ul>` : ''}
+  <h2>Cette semaine</h2>${next.length ? `<ul class="day">${next.map(x => evLine(x).replace('<span class="t">', `<span class="t"><small class="wd">${esc(JOURS[parseD(x.date).getDay()])} ${esc(parseD(x.date).getDate())}</small>`)).join('')}</ul>` : '<p class="muted">Rien de prévu.</p>'}
   <h2>Tes sujets</h2>${subjCards()}`;
 }
-const subjCards = () => `<div class="cards">${S.subjects.map(s => `<div class="card subj" style="--c:${esc(s.couleur)}" data-subj="${esc(s.id)}"><h3>${esc(s.nom)}</h3>
-  <div class="muted small">Jusqu'au ${esc(parseD(s.fin).toLocaleDateString('fr-FR'))}</div><div class="bar"><i style="width:${progress(s.id)}%"></i></div><div class="small">${progress(s.id)} % fait</div></div>`).join('')}</div>`;
+const subjCards = () => `<ul class="subjects">${S.subjects.map(s => `<li style="--c:${esc(s.couleur)}" data-subj="${esc(s.id)}"><span><span class="dot"></span><b>${esc(s.nom)}</b><br><span class="muted small">${esc(s.objectif || 'Sans objectif précis')} · jusqu'au ${esc(parseD(s.fin).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long'}))}</span></span>
+  <span><span class="bar"><i style="width:${progress(s.id)}%"></i></span><span class="pct">${progress(s.id)} % fait</span></span></li>`).join('')}</ul>`;
 
 function vWeek() {
   const now = new Date(), mon = addDays(now, -((now.getDay() + 6) % 7) + 7 * S.weekOff), t = today();
@@ -147,53 +150,53 @@ function vWeek() {
   <div class="row"><button data-act="wk" data-d="-1" aria-label="Semaine précédente">←</button><button data-act="wk" data-d="0">Aujourd'hui</button><button data-act="wk" data-d="1" aria-label="Semaine suivante">→</button></div></div>
   <div class="week">${days.map(d => `<div class="col ${d === t ? 'today' : ''}"><h3>${esc(parseD(d).toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric'}))}</h3>
   ${S.sessions.filter(x => x.date === d).sort((a, b) => a.heure.localeCompare(b.heure)).map(x => { const s = subj(x.subjectId) || {};
-    return `<button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}${x.fait ? ' ✓' : ''}</button>`; }).join('')}</div>`).join('')}</div>`;
+    return `<button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>`; }).join('')}</div>`).join('')}</div>`;
 }
 
 function vSubjects() {
   return `<div class="spread"><h1>Sujets</h1><button class="pri" data-act="new">Nouveau sujet</button></div>
-  ${S.subjects.length ? subjCards() : `<div class="empty"><p>Ajoute un cours, un module ou une compétence à apprendre.</p><button data-act="demo">Charger un exemple</button></div>`}`;
+  ${S.subjects.length ? subjCards() : `<div class="empty"><p>Un cours, un module, une compétence : ajoute-le ici et le programme se range dans l'agenda.</p><button data-act="demo">Voir un exemple rempli</button></div>`}`;
 }
 
 function vSubject(id) {
   const s = subj(id); if (!s) return '<p>Sujet introuvable.</p>';
   const st = studyOf(id), files = S.files.filter(f => f.subjectId === id);
   const journal = sessOf(id).filter(x => x.notes && (x.notes.appris || x.notes.compris || x.notes.flou)).reverse();
-  return `<p><a href="#sujets">← Sujets</a></p><div class="spread"><div><h1 style="color:${esc(s.couleur)}">${esc(s.nom)}</h1><p class="muted">${esc(s.objectif)} · niveau ${esc(s.niveau)} · ${esc(s.jours.map(j => JOURS[j]).join(', '))} à ${esc(s.heure)}</p></div>
+  return `<p><a href="#sujets">← Sujets</a></p><div class="spread"><div><h1><span class="dot" style="--c:${esc(s.couleur)};width:16px;height:16px"></span>${esc(s.nom)}</h1><p class="muted">${esc(s.objectif)} · niveau ${esc(s.niveau)} · ${esc(s.jours.map(j => JOURS[j]).join(', '))} à ${esc(s.heure)}</p></div>
   <div class="row"><button data-act="resched" data-id="${esc(id)}">Réorganiser la suite</button><button data-act="regen" data-id="${esc(id)}">Regénérer le programme</button><button class="danger" data-act="delsubj" data-id="${esc(id)}">Supprimer</button></div></div>
-  <div class="bar" style="--c:${esc(s.couleur)}"><i style="width:${progress(id)}%"></i></div><p class="small">${st.filter(x => x.fait).length} / ${st.length} séances faites · fin prévue le ${esc(st.length ? parseD(st[st.length - 1].date).toLocaleDateString('fr-FR') : '—')}</p>
+  <div class="bar" style="--c:${esc(s.couleur)};margin-top:18px"><i style="width:${progress(id)}%"></i></div><p class="small">${st.filter(x => x.fait).length} / ${st.length} séances faites · fin prévue le ${esc(st.length ? parseD(st[st.length - 1].date).toLocaleDateString('fr-FR') : '—')}</p>
   <div class="grid2" style="align-items:start;gap:24px">
   <section><h2>Programme</h2>${(s.modules || []).map((m, mi) => `<div class="mod"><h3>${esc(m.titre)}</h3>${m.objectifs ? `<div class="muted small">${esc(m.objectifs)}</div>` : ''}<ol>${st.filter(x => x.module === mi).map(x =>
     `<li class="${x.fait ? 'ok' : ''}" data-sess="${esc(x.id)}">${esc(x.titre)} <span class="muted small">· ${esc(parseD(x.date).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'}))}</span></li>`).join('')}</ol></div>`).join('')}</section>
-  <section><h2>Assistant</h2><div class="card"><div class="chat" id="chat">${(s.chat || []).map(m => `<div class="msg ${m.role}">${md(m.text)}</div>`).join('') || '<p class="muted small">Pose une question sur le sujet. L\'assistant connaît ton programme et ton journal.</p>'}</div>
+  <section class="side"><h2 style="margin-top:0">Assistant</h2><div class="chat" id="chat">${(s.chat || []).map(m => `<div class="msg ${m.role}"><span class="who">${m.role === 'user' ? 'Toi' : 'Assistant'}</span>${md(m.text)}</div>`).join('') || '<p class="muted small">Il connaît ton programme et ce que tu as noté dans ton journal. Demande-lui une explication, un exemple ou un quiz.</p>'}</div>
     <div class="row" style="margin:10px 0"><button data-act="ask" data-id="${esc(id)}" data-q="Fais-moi un quiz de 5 questions sur ce que j'ai appris d'après mon journal. Pose une question à la fois et corrige-moi.">Quiz</button>
     <button data-act="ask" data-id="${esc(id)}" data-q="Résume ce que j'ai appris jusqu'ici et dis-moi ce qui semble encore flou.">Bilan</button>
     <button data-act="ask" data-id="${esc(id)}" data-q="Prépare-moi la prochaine séance : points clés et 2 ressources fiables.">Prochaine séance</button></div>
     <form id="askf" data-id="${esc(id)}"><textarea id="q" placeholder="Ta question…" rows="2"></textarea>
-    <div class="spread" style="margin-top:8px"><label class="small" style="display:flex;gap:6px;margin:0"><input type="checkbox" id="withFiles" style="width:auto"> Joindre les fichiers du sujet</label><button class="pri">Envoyer</button></div></form></div>
-  <h2>Liens</h2><ul class="list">${(s.liens || []).map((l, i) => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a><button data-act="dellink" data-id="${esc(id)}" data-i="${i}" aria-label="Retirer">✕</button></li>`).join('')}</ul>
+    <div class="spread" style="margin-top:8px"><label class="small" style="display:flex;gap:6px;margin:0"><input type="checkbox" id="withFiles" style="width:auto"> Joindre les fichiers du sujet</label><button class="pri">Envoyer</button></div></form>
+  <h2>Liens</h2><ul class="list">${(s.liens || []).map((l, i) => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a><button class="link" data-act="dellink" data-id="${esc(id)}" data-i="${i}">retirer</button></li>`).join('')}</ul>
   <form id="linkf" data-id="${esc(id)}" class="row"><input name="t" placeholder="Titre" style="flex:1 1 140px"><input name="u" type="url" placeholder="https://…" required style="flex:2 1 200px"><button>Ajouter</button></form>
-  <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${esc(Math.ceil(f.taille / 1024))} Ko</span><button data-act="delfile" data-fid="${esc(f.id)}" aria-label="Supprimer">✕</button></li>`).join('')}</ul>
+  <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${esc(Math.ceil(f.taille / 1024))} Ko</span><button class="link" data-act="delfile" data-fid="${esc(f.id)}">supprimer</button></li>`).join('')}</ul>
   <label class="btn">Ajouter un fichier<input type="file" multiple hidden data-upload="${esc(id)}"></label></section></div>
   <h2>Journal</h2>${journal.length ? journal.map(x => `<div class="journal"><b>${esc(parseD(x.date).toLocaleDateString('fr-FR'))} · ${esc(x.titre)}</b>
-    ${x.notes.appris ? `<div><span class="muted small">Appris :</span> ${esc(x.notes.appris)}</div>` : ''}${x.notes.compris ? `<div><span class="muted small">Compris :</span> ${esc(x.notes.compris)}</div>` : ''}${x.notes.flou ? `<div><span class="muted small">Encore flou :</span> ${esc(x.notes.flou)}</div>` : ''}</div>`).join('') : '<p class="muted">Après chaque séance, note ce que tu as appris : ça apparaîtra ici.</p>'}`;
+    ${x.notes.appris ? `<div><span class="muted small">Appris :</span> ${esc(x.notes.appris)}</div>` : ''}${x.notes.compris ? `<div><span class="muted small">Compris :</span> ${esc(x.notes.compris)}</div>` : ''}${x.notes.flou ? `<div><span class="muted small">Encore flou :</span> ${esc(x.notes.flou)}</div>` : ''}</div>`).join('') : '<p class="muted">Rien encore. Après une séance, ouvre-la et note ce que tu as retenu : tout se retrouve ici, du plus récent au plus ancien.</p>'}`;
 }
 
 function vSettings() {
   return `<h1>Réglages</h1>
-  <div class="card"><h2 style="margin-top:0">Assistant Gemini (gratuit)</h2>
+  <h2>Assistant Gemini</h2>
   <p class="small">Crée une clé gratuite sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (aucune carte demandée), puis colle-la ici. Elle reste dans ce navigateur.</p>
   <label for="key">Clé API Gemini</label><input id="key" type="password" autocomplete="off" value="${esc(set.key)}">
   <label for="model">Modèle</label><div class="row"><select id="model" style="flex:1"><option>${esc(set.model)}</option></select><button data-act="models">Lister les modèles</button></div>
-  <div class="row" style="margin-top:12px"><button class="pri" data-act="savekey">Enregistrer</button><button data-act="testkey">Tester</button></div></div>
-  <div class="card" style="margin-top:16px"><h2 style="margin-top:0">Rappels</h2>
+  <div class="row" style="margin-top:14px"><button class="pri" data-act="savekey">Enregistrer</button><button data-act="testkey">Tester</button></div>
+  <h2>Rappels</h2>
   <label for="lead">Me prévenir avant chaque séance (minutes)</label><input id="lead" type="number" min="0" max="240" value="${esc(set.lead)}" style="max-width:140px">
-  <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
+  <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées' : 'Activer les notifications'}</button>
   <p class="small"><b>Sur ton téléphone et ton ordinateur à la fois :</b> exporte tes séances vers Google Agenda (gratuit). Ses alertes arrivent partout où tu es connecté.</p>
   <button class="hi" data-act="ics">Exporter vers Google Agenda (.ics)</button>
-  <p class="muted small">Dans Google Agenda sur ordinateur : Paramètres → Importer et exporter → Importer le fichier.</p></div>
-  <div class="card" style="margin-top:16px"><h2 style="margin-top:0">Sauvegarde</h2><p class="small">Tes données restent sur cet appareil. Pour les retrouver ailleurs, exporte puis importe la sauvegarde.</p>
-  <div class="row"><button data-act="backup">Exporter la sauvegarde</button><label class="btn">Importer<input type="file" accept=".json" hidden id="restore"></label></div></div>`;
+  <p class="muted small">Dans Google Agenda sur ordinateur : Paramètres → Importer et exporter → Importer le fichier.</p>
+  <h2>Sauvegarde</h2><p class="small">Tes données restent sur cet appareil. Pour les retrouver ailleurs, exporte puis importe la sauvegarde.</p>
+  <div class="row"><button data-act="backup">Exporter la sauvegarde</button><label class="btn">Importer<input type="file" accept=".json" hidden id="restore"></label></div>`;
 }
 
 function md(t) {
@@ -219,13 +222,13 @@ function newForm() {
   <label for="n">Sujet, cours, module ou compétence</label><input id="n" name="nom" required placeholder="Ex. Python, Anatomie module 2, Excel avancé">
   <label for="o">Ton objectif</label><input id="o" name="objectif" placeholder="Ex. réussir l'examen du 20 janvier">
   <div class="grid2"><div><label for="lv">Niveau</label><select id="lv" name="niveau"><option>débutant</option><option>intermédiaire</option><option>avancé</option></select></div>
-  <div><label for="c">Couleur</label><select id="c" name="couleur">${COLORS.map((c, i) => `<option value="${c}" ${i === S.subjects.length % COLORS.length ? 'selected' : ''}>${['Cobalt', 'Corail', 'Émeraude', 'Violet', 'Ocre', 'Ciel'][i]}</option>`).join('')}</select></div>
+  <div><label for="c">Couleur</label><select id="c" name="couleur">${COLORS.map((c, i) => `<option value="${c}" ${i === S.subjects.length % COLORS.length ? 'selected' : ''}>${COLOR_NAMES[i]}</option>`).join('')}</select></div>
   <div><label for="d1">Début</label><input id="d1" type="date" name="debut" value="${t}" required></div><div><label for="d2">Date limite</label><input id="d2" type="date" name="fin" value="${f}" required></div>
   <div><label for="h">Heure de la séance</label><input id="h" type="time" name="heure" value="18:00" required></div><div><label for="du">Durée (min)</label><input id="du" type="number" name="duree" value="60" min="15" max="240" required></div>
   <div><label for="rv">Révision chaque jour (min)</label><input id="rv" type="number" name="revision" value="15" min="0" max="90"></div></div>
   <label>Jours d'étude</label><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="j" value="${d}" ${d > 0 && d < 6 ? 'checked' : ''}>${JOURS[d]}</label>`).join('')}</div>
   <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="ai" ${set.key ? 'checked' : 'disabled'} style="width:auto"> Faire le programme avec Gemini ${set.key ? '' : '<span class="muted small">(ajoute ta clé dans Réglages)</span>'}</label>
-  <div class="row" style="margin-top:18px"><button class="pri" id="go">Créer mon planning</button><button type="button" data-act="close">Annuler</button></div></form>`);
+  <div class="row" style="margin-top:18px"><button class="pri" id="go">Ranger dans l'agenda</button><button type="button" data-act="close">Annuler</button></div></form>`);
 }
 async function createSubject(fd) {
   const s = {id: uid(), nom: fd.get('nom').trim(), objectif: fd.get('objectif').trim(), niveau: fd.get('niveau'), couleur: fd.get('couleur'),
@@ -241,7 +244,7 @@ function sessDlg(id) {
   const x = S.sessions.find(y => y.id === id); if (!x) return; const s = subj(x.subjectId);
   const st = x.date.replace(/-/g, '') + 'T' + x.heure.replace(':', '') + '00', en = (() => { const d = parseD(x.date); d.setMinutes(toMin(x.heure) + x.duree); return ymd(d).replace(/-/g, '') + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; })();
   const gcal = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(s.nom + ' — ' + x.titre)}&dates=${st}/${en}&details=${encodeURIComponent(x.contenu)}`;
-  dlg(`<span class="tag ${x.type === 'revision' ? 'rev' : ''}">${x.type === 'revision' ? 'Révision' : 'Étude'}</span><span class="muted small">${esc(s.nom)}</span>
+  dlg(`<span class="dot" style="--c:${esc(s.couleur)}"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}
   <h2 style="margin-top:6px">${esc(x.titre)}</h2><p>${esc(x.contenu)}</p>
   <form id="sessf" data-id="${esc(id)}"><div class="grid2"><div><label for="sd">Date</label><input id="sd" type="date" name="date" value="${esc(x.date)}"></div><div><label for="sh">Heure</label><input id="sh" type="time" name="heure" value="${esc(x.heure)}"></div></div>
   <label style="display:flex;gap:8px;font-weight:600;font-size:16px;margin-top:16px"><input type="checkbox" name="fait" ${x.fait ? 'checked' : ''} style="width:22px;height:22px"> Séance faite</label>
@@ -291,7 +294,7 @@ async function act(a, el) {
   if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
   if (a === 'delfile') { await del('files', el.dataset.fid); S.files = S.files.filter(f => f.id !== el.dataset.fid); return route(); }
   if (a === 'savekey' || a === 'testkey') { set.key = $('#key').value.trim(); set.model = $('#model').value; saveSet(); if (a === 'savekey') return toast('Réglages enregistrés.');
-    el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast('Gemini répond ✓'); } catch (e) { toast(e.message); } el.disabled = false; return; }
+    el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast('Gemini répond, la clé fonctionne.'); } catch (e) { toast(e.message); } el.disabled = false; return; }
   if (a === 'models') { set.key = $('#key').value.trim(); saveSet(); if (!set.key) return toast('Colle d\'abord ta clé.');
     try { const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': set.key}}); const j = await r.json(); if (!r.ok) throw new Error(j.error && j.error.message);
       const ms = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
@@ -353,14 +356,14 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, fd = new FormData(f);
   try {
-    if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Création du planning…'; await createSubject(fd); }
+    if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Gemini prépare le programme…'; await createSubject(fd); }
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
     if (f.id === 'linkf') { const s = subj(f.dataset.id), u = safeUrl(fd.get('u')); if (!u) return toast('Le lien doit commencer par https://'); s.liens.push({titre: fd.get('t') || u, url: u}); await put('subjects', s); route(); }
     if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id);
       Object.assign(x, {date: fd.get('date') || x.date, heure: fd.get('heure') || x.heure, fait: fd.get('fait') === 'on', notes: {appris: fd.get('appris'), compris: fd.get('compris'), flou: fd.get('flou')}});
       const u = safeUrl(fd.get('lu')); if (u) x.liens.push({titre: fd.get('lt') || u, url: u});
       await put('sessions', x); closeDlg(); route(); toast('Séance enregistrée.'); }
-  } catch (err) { toast(err.message); const g = $('#go'); if (g) { g.disabled = false; g.textContent = 'Créer mon planning'; } }
+  } catch (err) { toast(err.message); const g = $('#go'); if (g) { g.disabled = false; g.textContent = 'Ranger dans l\'agenda'; } }
 });
 document.addEventListener('change', async e => {
   const up = e.target.dataset && e.target.dataset.upload;
