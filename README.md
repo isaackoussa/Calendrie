@@ -8,6 +8,8 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Journal de séance** : ce que j'ai appris, ce que j'ai compris, ce qui reste flou, des liens.
 - **Liens et fichiers** (PDF, images, notes) par sujet.
 - **Assistant** par sujet : il connaît ton programme, ton journal et, si tu le demandes, tes fichiers. Boutons Quiz, Bilan et Prochaine séance.
+- **Chrono de séance** : un minuteur à la durée de la séance. « J'ai fini » valide la séance et ouvre le journal.
+- **Ta progression en piste d'athlétisme** : chaque séance est un tour, le compte à rebours (J-xx) montre les jours avant l'objectif.
 - **Réorganiser la suite** : en cas de retard, les séances restantes repartent d'aujourd'hui.
 - **Rappels** :
   - notifications sur l'appareil où l'application est ouverte ou installée ;

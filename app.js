@@ -13,8 +13,8 @@ const JOURS = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
 const fmtDay = s => parseD(s).toLocaleDateString('fr-FR', {weekday: 'long', day: 'numeric', month: 'long'});
 const toMin = h => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
 const fromMin = m => `${pad(Math.floor(((m % 1440) + 1440) % 1440 / 60))}:${pad(((m % 60) + 60) % 60)}`;
-const COLORS = ['#1f4fbf', '#d0343a', '#1d7a46', '#e07a1f', '#127c86', '#6b4a2f'];
-const COLOR_NAMES = ['Stylo bleu', 'Stylo rouge', 'Stylo vert', 'Orange', 'Turquoise', 'Crayon brun'];
+const COLORS = ['#2563eb', '#d2492a', '#2c8a4b', '#f08c00', '#0e8f9a', '#a2468f'];
+const COLOR_NAMES = ['Bleu', 'Rouge piste', 'Vert pelouse', 'Orange', 'Turquoise', 'Prune'];
 const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), 3200); };
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
@@ -124,20 +124,57 @@ async function buildPlan(s, useAI) {
 
 /* ---------- rendu ---------- */
 const evLine = x => { const s = subj(x.subjectId) || {couleur: '#888', nom: '?'};
-  return `<li class="${x.fait ? 'done' : ''}" data-sess="${esc(x.id)}" style="--c:${esc(s.couleur)}"><span class="t">${esc(x.heure)}<small>${esc(x.duree)} min</small></span>
+  return `<li class="${x.fait ? 'done' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}" style="--c:${esc(s.couleur)}"><span class="t">${esc(x.heure)}<small>${esc(x.duree)} min</small></span>
   <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}</span></li>`; };
 const progress = id => { const st = studyOf(id); return st.length ? Math.round(100 * st.filter(x => x.fait).length / st.length) : 0; };
 
+const mainSubject = list => subj((list.find(x => !x.fait) || {}).subjectId) || S.subjects.find(z => studyOf(z.id).some(x => !x.fait)) || S.subjects[0];
+const CL = 'M200 188H290A78 78 0 0 0 290 32H110A78 78 0 0 0 110 188Z';
+function track(s) {
+  const st = studyOf(s.id), n = st.length, d = st.filter(x => x.fait).length, p = n ? d / n : 0;
+  const end = st.length ? st[st.length - 1].date : s.fin, jl = Math.max(0, Math.round((parseD(end) - parseD(today())) / 864e5));
+  return `<figure class="track" data-p="${p}"><svg viewBox="0 0 400 220" role="img" aria-label="${d} séances faites sur ${n} pour ${esc(s.nom)}">
+  <rect class="tartan" x="16" y="16" width="368" height="188" rx="94"/><rect class="infield" x="48" y="48" width="304" height="124" rx="62"/>
+  <path class="mid" d="${CL}"/><path class="ticks" d="${CL}" pathLength="${Math.max(n, 1)}"/>
+  <path class="run" d="${CL}" pathLength="100" style="--p:${(p * 100).toFixed(2)}"/>
+  <g class="finish"><rect x="197" y="174" width="6" height="28"/><rect x="197" y="174" width="3" height="7"/><rect x="200" y="181" width="3" height="7"/><rect x="197" y="188" width="3" height="7"/><rect x="200" y="195" width="3" height="7"/></g>
+  <text class="jl" x="200" y="112">J-${jl}</text><text class="lap" x="200" y="140">tour ${Math.min(d + 1, n)} sur ${n}</text>
+  <g class="runner"><circle r="11"/><circle r="4"/></g></svg>
+  <figcaption><span class="dot" style="--c:${esc(s.couleur)}"></span>${esc(s.nom)} <span class="muted">· ${Math.round(p * 100)} % du parcours</span></figcaption></figure>`;
+}
+function hero(list, extra) {
+  const d = new Date(), t = today(), nm = d.getHours() * 60 + d.getMinutes();
+  const left = list.filter(x => !x.fait), done = list.length - left.length, mn = left.reduce((a, x) => a + x.duree, 0);
+  const nx = left.find(x => toMin(x.heure) + x.duree > nm) || left[0];
+  const doneDays = new Set(S.sessions.filter(x => x.fait).map(x => x.date)); let streak = 0, k = new Date();
+  if (!doneDays.has(ymd(k))) k = addDays(k, -1);
+  while (doneDays.has(ymd(k))) { streak++; k = addDays(k, -1); }
+  const wk = S.sessions.filter(x => x.date >= t && x.date <= ymd(addDays(d, 6)) && !x.fait).reduce((a, x) => a + x.duree, 0);
+  let bib = '';
+  if (nx) { const s = subj(nx.subjectId), dm = toMin(nx.heure) - nm;
+    const when = dm <= 0 ? 'c\'est maintenant' : 'dans ' + (dm >= 60 ? `${Math.floor(dm / 60)} h ${pad(dm % 60)}` : `${dm} min`);
+    bib = `<div class="bib" style="--c:${esc(s.couleur)}"><span class="holes" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <span class="bn" aria-hidden="true">${nx.type === 'revision' ? 'R' : nx.ordre + 1}</span>
+    <div class="bt"><span class="small">${esc(s.nom)} · ${esc(nx.heure)} · ${esc(when)}</span><b>${nx.type === 'revision' ? 'Révision : ' : ''}${esc(nx.titre)}</b></div>
+    <div class="row"><button class="go" data-act="chrono" data-id="${esc(nx.id)}">Lancer le chrono · ${esc(nx.duree)} min</button><button data-act="opensess" data-id="${esc(nx.id)}">Voir la séance</button></div></div>`; }
+  else if (list.length) bib = `<div class="bib won"><span class="bn" aria-hidden="true">${done}</span><div class="bt"><b>Journée bouclée.</b><span class="small">${done} séance${done > 1 ? 's' : ''} validée${done > 1 ? 's' : ''} aujourd'hui. Pense à noter ce que tu as retenu.</span></div></div>`;
+  const ms = mainSubject(list);
+  return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))}</p>
+  ${extra || `<h1>${left.length ? `Encore <em>${left.length}</em> séance${left.length > 1 ? 's' : ''} aujourd'hui` : list.length ? 'Tout est fait, <em>bravo</em>' : 'Jour de repos'}</h1>
+  ${bib}
+  <ul class="stats"><li><b>${done}/${list.length}</b><span>séances du jour</span></li><li><b>${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}</div>
+  ${ms ? track(ms) : `<figure class="track" data-p="0"><svg viewBox="0 0 400 220" aria-hidden="true"><rect class="tartan" x="16" y="16" width="368" height="188" rx="94"/><rect class="infield" x="48" y="48" width="304" height="124" rx="62"/><path class="mid" d="${CL}"/><text class="jl" x="200" y="124">Prêt ?</text><g class="runner"><circle r="11"/><circle r="4"/></g></svg></figure>`}</section>`;
+}
 function vToday() {
   const t = today(), list = S.sessions.filter(x => x.date === t).sort((a, b) => a.heure.localeCompare(b.heure));
   const next = S.sessions.filter(x => x.date > t && x.date <= ymd(addDays(new Date(), 6))).sort((a, b) => (a.date + a.heure).localeCompare(b.date + b.heure));
-  if (!S.subjects.length) return `<h1>${esc(fmtDay(t))}</h1>
-    <div class="empty"><p>Ton cahier est vide. Écris ce que tu veux apprendre : les séances se rangent dans l'agenda, avec un quart d'heure de révision chaque jour.</p><div class="row"><button class="pri" data-act="new">Ajouter ce que je veux apprendre</button><button data-act="demo">Voir un exemple rempli</button></div></div>`;
-  const left = list.filter(x => !x.fait), mins = left.reduce((a, x) => a + x.duree, 0);
-  return `<h1>${esc(fmtDay(t))}</h1>
-  <p class="sum">${list.length ? (left.length ? `Il te reste <b>${left.length} séance${left.length > 1 ? 's' : ''}</b>, soit ${mins} min.` : 'Tout est fait pour aujourd\'hui.') : 'Pas de séance aujourd\'hui.'}</p>
-  ${list.length ? `<ul class="day">${list.map(evLine).join('')}</ul>` : ''}
-  <h2>Cette semaine</h2>${next.length ? `<ul class="day">${next.map(x => evLine(x).replace('<span class="t">', `<span class="t"><small class="wd">${esc(JOURS[parseD(x.date).getDay()])} ${esc(parseD(x.date).getDate())}</small>`)).join('')}</ul>` : '<p class="muted">Rien de prévu.</p>'}
+  if (!S.subjects.length) return hero([], `<h1>Qu'est-ce que tu veux <em>apprendre</em> ?</h1><p class="lead">Donne un sujet, un objectif et une date limite. Le programme se découpe en séances, une par jour d'étude, avec une révision de la veille avant chacune.</p><div class="row"><button class="go" data-act="new">Ajouter ce que je veux apprendre</button><button data-act="demo">Voir un exemple rempli</button></div>`);
+  const now = new Date(), nm = now.getHours() * 60 + now.getMinutes(), at = list.findIndex(x => toMin(x.heure) > nm);
+  const rows = list.map(evLine);
+  if (list.length) rows.splice(at < 0 ? rows.length : at, 0, `<li class="now" aria-hidden="true"><span class="t">${pad(now.getHours())}:${pad(now.getMinutes())}</span><span class="what"><i class="pin"></i>maintenant</span></li>`);
+  return `${hero(list)}
+  ${list.length ? `<h2>Le programme du jour</h2><ul class="day">${rows.join('')}</ul>` : ''}
+  <h2>Les 7 prochains jours</h2>${next.length ? `<ul class="day">${next.map(x => evLine(x).replace('<span class="t">', `<span class="t"><small class="wd">${esc(JOURS[parseD(x.date).getDay()])} ${esc(parseD(x.date).getDate())}</small>`)).join('')}</ul>` : '<p class="muted">Rien de prévu.</p>'}
   <h2>Tes sujets</h2>${subjCards()}`;
 }
 const subjCards = () => `<ul class="subjects">${S.subjects.map(s => `<li style="--c:${esc(s.couleur)}" data-subj="${esc(s.id)}"><span><span class="dot"></span><b>${esc(s.nom)}</b><br><span class="muted small">${esc(s.objectif || 'Sans objectif précis')} · jusqu'au ${esc(parseD(s.fin).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long'}))}</span></span>
@@ -167,7 +204,7 @@ function vSubject(id) {
   <div class="bar" style="--c:${esc(s.couleur)};margin-top:18px"><i style="width:${progress(id)}%"></i></div><p class="small">${st.filter(x => x.fait).length} / ${st.length} séances faites · fin prévue le ${esc(st.length ? parseD(st[st.length - 1].date).toLocaleDateString('fr-FR') : '—')}</p>
   <div class="grid2" style="align-items:start;gap:24px">
   <section><h2>Programme</h2>${(s.modules || []).map((m, mi) => `<div class="mod"><h3>${esc(m.titre)}</h3>${m.objectifs ? `<div class="muted small">${esc(m.objectifs)}</div>` : ''}<ol>${st.filter(x => x.module === mi).map(x =>
-    `<li class="${x.fait ? 'ok' : ''}" data-sess="${esc(x.id)}">${esc(x.titre)} <span class="muted small">· ${esc(parseD(x.date).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'}))}</span></li>`).join('')}</ol></div>`).join('')}</section>
+    `<li class="${x.fait ? 'ok' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}"><span class="tt">${esc(x.titre)}</span> <span class="muted small">· ${esc(parseD(x.date).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'}))}</span></li>`).join('')}</ol></div>`).join('')}</section>
   <section class="side"><h2 style="margin-top:0">Assistant</h2><div class="chat" id="chat">${(s.chat || []).map(m => `<div class="msg ${m.role}"><span class="who">${m.role === 'user' ? 'Toi' : 'Assistant'}</span>${md(m.text)}</div>`).join('') || '<p class="muted small">Il connaît ton programme et ce que tu as noté dans ton journal. Demande-lui une explication, un exemple ou un quiz.</p>'}</div>
     <div class="row" style="margin:10px 0"><button data-act="ask" data-id="${esc(id)}" data-q="Fais-moi un quiz de 5 questions sur ce que j'ai appris d'après mon journal. Pose une question à la fois et corrige-moi.">Quiz</button>
     <button data-act="ask" data-id="${esc(id)}" data-q="Résume ce que j'ai appris jusqu'ici et dis-moi ce qui semble encore flou.">Bilan</button>
@@ -205,12 +242,51 @@ function md(t) {
   return h.split(/\n{2,}/).map(p => /^\s*([-*]|\d+\.)\s/m.test(p) ? '<ul>' + p.split('\n').map(l => `<li>${l.replace(/^\s*([-*]|\d+\.)\s/, '')}</li>`).join('') + '</ul>' : `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
 }
 
+const RM = matchMedia('(prefers-reduced-motion: reduce)');
 function route() {
-  const h = (location.hash || '#aujourdhui').slice(1);
+  const h = (location.hash || '#aujourdhui').slice(1), entering = h !== S.lastHash; S.lastHash = h;
   const v = h.startsWith('sujet-') ? 'sujets' : h;
-  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
-  $('#view').innerHTML = h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : vToday();
-  const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
+  const paint = () => {
+    document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
+    const el = $('#view');
+    el.innerHTML = h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : vToday();
+    el.classList.toggle('enter', entering);
+    el.querySelectorAll('.day>li,.subjects>li,.col,.mod li,.journal,.list li').forEach(n => n.style.setProperty('--i', Math.min([...n.parentElement.children].indexOf(n), 14)));
+    el.querySelectorAll('.track').forEach(tr => runTrack(tr, entering && !RM.matches));
+    const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
+    S.justDone = null;
+  };
+  if (entering && document.startViewTransition && !RM.matches) document.startViewTransition(paint); else paint();
+}
+function runTrack(tr, anim) {
+  const path = tr.querySelector('.mid'), g = tr.querySelector('.runner'); if (!path || !g) return;
+  const L = path.getTotalLength(), p = +tr.dataset.p;
+  const put = f => { const pt = path.getPointAtLength(L * f); g.setAttribute('transform', `translate(${pt.x} ${pt.y})`); };
+  if (!anim) return put(p);
+  const t0 = performance.now() + 250, D = 1700; put(0);
+  const step = now => { const k = Math.max(0, Math.min(1, (now - t0) / D)); put(p * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+/* ---------- chrono de séance ---------- */
+let CH = null;
+function chrono(id) {
+  const x = S.sessions.find(y => y.id === id), s = subj(x.subjectId);
+  if (CH) clearInterval(CH.h);
+  CH = {id, total: x.duree * 60, left: x.duree * 60, run: true, last: Date.now()};
+  dlg(`<div class="chrono" style="--c:${esc(s.couleur)}"><span class="small muted">${esc(s.nom)}</span><h2 style="margin-top:4px">${esc(x.titre)}</h2>
+  <div class="cwrap"><svg class="cring" viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="96"/><circle class="v" cx="110" cy="110" r="96" pathLength="100"/></svg><div class="clock" id="clock" role="timer">--:--</div></div>
+  <p class="small">${esc(x.contenu)}</p>
+  <div class="row" style="justify-content:center"><button data-act="chpause" id="chp">Pause</button><button class="go" data-act="chdone" data-id="${esc(id)}">J'ai fini</button><button data-act="chstop">Arrêter</button></div></div>`);
+  tick(); CH.h = setInterval(tick, 250);
+}
+function tick() {
+  if (!CH) return; const c = $('#clock');
+  if (!c || !$('#dlg').open) { clearInterval(CH.h); CH = null; return; }
+  const now = Date.now(); if (CH.run) CH.left -= (now - CH.last) / 1000; CH.last = now;
+  const l = Math.max(0, CH.left); c.textContent = `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
+  $('.cring .v').style.strokeDashoffset = (100 * (1 - l / CH.total)).toFixed(2);
+  if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end');
+    if (set.notif && 'Notification' in window && Notification.permission === 'granted') try { new Notification('Temps écoulé', {body: 'Valide ta séance et note ce que tu as retenu.'}); } catch {} }
 }
 const dlg = html => { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); };
 const closeDlg = () => $('#dlg').close();
@@ -260,7 +336,8 @@ function sessDlg(id) {
 /* ---------- actions ---------- */
 async function ask(id, q) {
   const s = subj(id); if (!q.trim()) return; s.chat = s.chat || [];
-  s.chat.push({role: 'user', text: q}); route(); const btn = $('#askf button'); if (btn) btn.disabled = true;
+  s.chat.push({role: 'user', text: q}); route(); const btn = $('#askf button.pri'); if (btn) btn.disabled = true;
+  const ch = $('#chat'); if (ch) { ch.insertAdjacentHTML('beforeend', '<div class="msg model typing"><span class="who">L\'assistant écrit</span><span class="dots"><i></i><i></i><i></i></span></div>'); ch.scrollTop = ch.scrollHeight; }
   const st = studyOf(id), notes = sessOf(id).filter(x => x.notes.appris || x.notes.compris || x.notes.flou).slice(-30)
     .map(x => `- ${x.date} « ${x.titre} » appris: ${x.notes.appris} | compris: ${x.notes.compris} | flou: ${x.notes.flou}`).join('\n');
   const system = `Tu es le tuteur de l'utilisateur pour « ${s.nom} » (objectif : ${s.objectif || '—'}, niveau ${s.niveau}). Réponds en français, clairement, avec des exemples.
@@ -281,6 +358,13 @@ async function act(a, el) {
   const id = el.dataset.id;
   if (a === 'close') return closeDlg();
   if (a === 'new') return newForm();
+  if (a === 'chrono') return chrono(id);
+  if (a === 'opensess') return sessDlg(id);
+  if (a === 'chpause' && CH) { CH.run = !CH.run; CH.last = Date.now(); el.textContent = CH.run ? 'Pause' : 'Reprendre'; return; }
+  if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
+  if (a === 'chdone') { if (CH) clearInterval(CH.h); CH = null; const x = S.sessions.find(y => y.id === id);
+    if (!x.fait) { x.fait = true; S.justDone = id; await put('sessions', x); }
+    closeDlg(); route(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
   if (a === 'demo') return demo();
   if (a === 'wk') { S.weekOff = el.dataset.d === '0' ? 0 : S.weekOff + +el.dataset.d; return route(); }
   if (a === 'resched') { await schedule(subj(id), today()); route(); return toast('Les séances restantes repartent d\'aujourd\'hui.'); }
@@ -359,7 +443,7 @@ document.addEventListener('submit', async e => {
     if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Gemini prépare le programme…'; await createSubject(fd); }
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
     if (f.id === 'linkf') { const s = subj(f.dataset.id), u = safeUrl(fd.get('u')); if (!u) return toast('Le lien doit commencer par https://'); s.liens.push({titre: fd.get('t') || u, url: u}); await put('subjects', s); route(); }
-    if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id);
+    if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id); if (!x.fait && fd.get('fait') === 'on') S.justDone = x.id;
       Object.assign(x, {date: fd.get('date') || x.date, heure: fd.get('heure') || x.heure, fait: fd.get('fait') === 'on', notes: {appris: fd.get('appris'), compris: fd.get('compris'), flou: fd.get('flou')}});
       const u = safeUrl(fd.get('lu')); if (u) x.liens.push({titre: fd.get('lt') || u, url: u});
       await put('sessions', x); closeDlg(); route(); toast('Séance enregistrée.'); }
