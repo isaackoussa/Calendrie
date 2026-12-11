@@ -40,6 +40,10 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Projet Claude par sujet** : on crée un projet sur claude.ai, on y met les docs (bouton de téléchargement) et les instructions (bouton copier), puis on colle son lien dans le sujet. Les liens « Expliquer » s’ouvrent alors dans ce projet ; la demande est aussi copiée dans le presse-papiers.
 - **Projet Claude par défaut** : variable Netlify `CLAUDE_PROJECT_URL` (ou Réglages). Les liens de projet Claude Code (`claude.ai/code/project/…`) sont acceptés.
 
+## Sonnerie de fin de chrono
+
+Quand le chrono arrive à zéro, l'app joue un son au choix (Réglages : sifflet d'arbitre, bips de montre, cloche du dernier tour ou aucun son), une deuxième fois 4 secondes plus tard si la séance n'est pas validée, avec une vibration sur Android. Les sons sont fabriqués par le navigateur (Web Audio), sans fichier. Sur iPhone, le son est débloqué au toucher de « Lancer le chrono » et ne joue pas en mode silencieux.
+
 ## Décor
 
 Une grande piste d'athlétisme vue du ciel est dessinée en fond de toute l'app, avec un coureur qui en fait le tour (`bg.js`). Elle se couche sur ordinateur et se met debout sur téléphone. Le coureur s'arrête si l'appareil demande moins d'animations.

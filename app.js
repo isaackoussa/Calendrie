@@ -19,7 +19,7 @@ const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
 /* ---------- réglages ---------- */
-const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false, auto: true, autoH: '18:00', autoD: 60},
+const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false, auto: true, autoH: '18:00', autoD: 60, sound: 'sifflet'},
   (() => { try { return JSON.parse(localStorage.getItem('calendrie.set')) || {}; } catch { return {}; } })());
 const saveSet = () => { try { localStorage.setItem('calendrie.set', JSON.stringify(set)); } catch {} };
 
@@ -717,6 +717,10 @@ function vSettings() {
   <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" id="auto" ${set.auto !== false ? 'checked' : ''} style="width:auto"> Quand j'ajoute un doc, créer tout de suite son planning d'étude</label>
   <div class="grid2"><div><label for="autoH">Heure des séances</label><input id="autoH" type="time" value="${esc(set.autoH || '18:00')}"></div><div><label for="autoD">Durée (min)</label><input id="autoD" type="number" min="15" max="240" value="${esc(set.autoD || 60)}"></div></div>
   <p class="muted small">Du lundi au vendredi, environ une séance pour 6 000 caractères de cours, avec une révision chaque jour. Tu peux tout changer ensuite dans le sujet.</p>
+  <h2>Sonnerie de fin de chrono</h2>
+  <label for="sound">Son quand le temps est écoulé</label>
+  <div class="row"><select id="sound" style="max-width:260px">${Object.entries(SOUNDS).map(([k, v]) => `<option value="${k}" ${(set.sound || 'sifflet') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><button data-act="trysound">Essayer</button></div>
+  <p class="muted small">La sonnerie joue deux fois si tu ne réagis pas, avec une vibration sur Android. Sur iPhone, coupe le mode silencieux pour l'entendre. Si l'écran est verrouillé, seule la notification te prévient.</p>
   <h2>Rappels</h2>
   <label for="lead">Me prévenir avant chaque séance (minutes)</label><input id="lead" type="number" min="0" max="240" value="${esc(set.lead)}" style="max-width:140px">
   <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées' : 'Activer les notifications'}</button>
@@ -781,6 +785,43 @@ function runTrack(tr, anim) {
   const step = now => { const k = Math.max(0, Math.min(1, (now - t0) / D)); put(p * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
+/* ---------- sonnerie de fin de chrono ----------
+   Sons fabriqués par le navigateur (Web Audio), aucun fichier à télécharger.
+   Sur iPhone, le son doit être « débloqué » par un toucher : on le fait quand tu lances le chrono. */
+const SOUNDS = {sifflet: 'Sifflet d\'arbitre', bips: 'Bips de montre', cloche: 'Cloche du dernier tour', aucun: 'Aucun son'};
+let AC = null;
+function audio() {
+  const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+  if (!AC) AC = new C(); if (AC.state === 'suspended') AC.resume().catch(() => {});
+  return AC;
+}
+function unlockAudio() { const a = audio(); if (!a) return; const b = a.createBuffer(1, 1, 22050), s = a.createBufferSource(); s.buffer = b; s.connect(a.destination); s.start(0); }
+function env(a, g, t, att, hold, rel, vol) { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + att + hold); g.gain.exponentialRampToValueAtTime(0.0001, t + att + hold + rel); }
+function whistle(a, out, t, dur) {
+  const o = a.createOscillator(), lfo = a.createOscillator(), lg = a.createGain(), g = a.createGain();
+  o.type = 'sine'; o.frequency.value = 2850; lfo.frequency.value = 32; lg.gain.value = 170;
+  lfo.connect(lg).connect(o.frequency); o.connect(g).connect(out); env(a, g, t, .02, dur, .06, .5);
+  o.start(t); lfo.start(t); o.stop(t + dur + .12); lfo.stop(t + dur + .12);
+}
+function beep(a, out, t) { const o = a.createOscillator(), g = a.createGain(); o.type = 'square'; o.frequency.value = 1046; o.connect(g).connect(out); env(a, g, t, .005, .1, .03, .22); o.start(t); o.stop(t + .16); }
+function ding(a, out, t) {
+  [[1, .5], [2.76, .25], [5.4, .12], [8.93, .06]].forEach(([k, v]) => { const o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.value = 880 * k; o.connect(g).connect(out); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + .005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2 / Math.sqrt(k)); o.start(t); o.stop(t + 2.3); });
+}
+// joue la sonnerie choisie ; renvoie sa durée en secondes
+function ring(kind = set.sound || 'sifflet') {
+  if (kind === 'aucun') return 0; const a = audio(); if (!a) return 0;
+  const out = a.createGain(); out.gain.value = .9; out.connect(a.destination); let t = a.currentTime + .05;
+  if (kind === 'bips') { for (let r = 0; r < 3; r++) { for (let i = 0; i < 4; i++) beep(a, out, t + i * .18); t += 1.1; } return 3.3; }
+  if (kind === 'cloche') { for (let i = 0; i < 3; i++) ding(a, out, t + i * .45); return 3.2; }
+  whistle(a, out, t, .22); whistle(a, out, t + .4, .22); whistle(a, out, t + .8, 1.1); return 2.1;
+}
+function endAlarm() {
+  ring(); if (navigator.vibrate) try { navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
+  if ((set.sound || 'sifflet') !== 'aucun') setTimeout(() => { if (CH && CH.ended) ring(); }, 4000); // une 2e fois si tu n'as pas encore réagi
+}
+
 /* ---------- chrono de séance ---------- */
 let CH = null;
 function chrono(id) {
@@ -797,10 +838,10 @@ function tick() {
   if (!CH) return; const c = $('#clock');
   if (!c || !$('#dlg').open) { clearInterval(CH.h); CH = null; return; }
   const now = Date.now(); if (CH.run) CH.left -= (now - CH.last) / 1000; CH.last = now;
-  const l = Math.max(0, CH.left); c.textContent = `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
+  const l = Math.max(0, CH.left); c.textContent = l <= 0 ? 'Fini !' : `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
   $('.cring .v').style.strokeDashoffset = (100 * (1 - l / CH.total)).toFixed(2);
   const cc = $('#ccheer'), msg = chronoCheer(1 - l / CH.total); if (cc && cc.textContent !== msg) cc.textContent = msg;
-  if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end');
+  if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end'); endAlarm();
     if (set.notif && 'Notification' in window && Notification.permission === 'granted') try { new Notification('Temps écoulé', {body: 'Valide ta séance et note ce que tu as retenu.'}); } catch {} }
 }
 const dlg = html => { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); };
@@ -925,7 +966,8 @@ async function act(a, el) {
     dlg(`<h2 style="margin-top:0">Supprimer « ${esc(d.nom)} » ?</h2><p>${used.length ? 'Il est lié à : ' + used.map(z => esc(z.nom)).join(', ') + '. Les séances restent, mais le doc ne sera plus joint.' : 'Ce doc sera effacé de cet appareil.'}</p><div class="row"><button class="pri danger" data-act="docdel2" data-id="${esc(id)}">Supprimer</button><button data-act="close">Annuler</button></div>`); return; }
   if (a === 'docdel2') { await del('files', id); S.files = S.files.filter(f => f.id !== id); if (S.sel) S.sel.delete(id);
     for (const z of S.subjects.filter(z => (z.docIds || []).includes(id))) { z.docIds = z.docIds.filter(x => x !== id); await put('subjects', z); } closeDlg(); return route(); }
-  if (a === 'chrono') return chrono(id);
+  if (a === 'chrono') { unlockAudio(); return chrono(id); }
+  if (a === 'trysound') { unlockAudio(); set.sound = $('#sound').value; saveSet(); if (set.sound === 'aucun') return toast('Aucun son choisi.'); ring(); return; }
   if (a === 'opensess') return sessDlg(id);
   if (a === 'chpause' && CH) { CH.run = !CH.run; CH.last = Date.now(); el.textContent = CH.run ? 'Pause' : 'Reprendre'; return; }
   if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
@@ -1067,6 +1109,7 @@ document.addEventListener('change', async e => {
       Object.assign(S, {subjects: j.subjects || [], sessions: j.sessions || [], files}); location.hash = 'aujourdhui'; route(); toast('Sauvegarde importée.');
     } catch (err) { toast('Fichier de sauvegarde invalide.'); }
   }
+  if (e.target.id === 'sound') { set.sound = e.target.value; saveSet(); }
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
   if (e.target.id === 'auto') { set.auto = e.target.checked; saveSet(); toast(set.auto ? 'Planning automatique activé.' : 'Planning automatique désactivé.'); }
   if (e.target.id === 'autoH' && e.target.value) { set.autoH = e.target.value; saveSet(); }
