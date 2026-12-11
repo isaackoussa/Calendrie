@@ -40,7 +40,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 
 ## Clés Gemini (bascule automatique)
 
-- Fonction Netlify `netlify/functions/gemini.mjs` (`/api/gemini`) : lit `GEMINI_API_KEYS` (plusieurs clés séparées par des virgules), passe à la clé suivante sur 429/403/5xx, met de côté une clé épuisée (1 min, ou 1 h si limite du jour), puis essaie un modèle plus léger si toutes le sont.
+- Edge Function Netlify `netlify/edge-functions/gemini.js` (`/api/gemini`, réponse en continu, donc pas de coupure à 10 s sur les gros cours) : lit `GEMINI_API_KEYS` (plusieurs clés séparées par des virgules), passe à la clé suivante sur 429/403/5xx, met de côté une clé épuisée (1 min, ou 1 h si limite du jour), puis essaie un modèle plus léger si toutes le sont.
 - Les clés perso dans Réglages (une par ligne) passent en premier, avec la même bascule.
 - Le quota gratuit est par projet Google : des clés du même projet partagent la même limite.
 

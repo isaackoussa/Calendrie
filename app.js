@@ -73,9 +73,15 @@ async function gemini(contents, {json = false, system} = {}) {
   }
   if (!serverAI) throw last || new Error('Ajoute ta clé Gemini (gratuite) dans Réglages.');
   const r = await fetch('/api/gemini', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({model: set.model, body})});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
-  return gText(j);
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Erreur ${r.status}`); }
+  if (!/event-stream/.test(r.headers.get('content-type') || '')) return gText(await r.json());
+  // réponse en continu : on recolle les morceaux de texte envoyés par Gemini
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', out = '';
+  for (;;) { const {value, done} = await rd.read(); if (done) break; buf += dec.decode(value, {stream: true});
+    let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (line.startsWith('data:')) { try { const j = JSON.parse(line.slice(5)); if (j.error) throw new Error(j.error.message); out += gText(j); } catch (e) { if (e.message && !/JSON/.test(e.message)) throw e; } } } }
+  if (!out.trim()) throw new Error('Gemini n\'a rien renvoyé, réessaie.');
+  return out;
 }
 const pingServer = () => fetch('/api/gemini?ping=1').then(r => r.ok ? r.json() : {}).then(j => { serverAI = +j.keys || 0; }).catch(() => {});
 const b64 = blob => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
@@ -108,6 +114,7 @@ async function schedule(s, from) {
 }
 const libDocs = () => S.files.filter(f => f.lib).sort((a, b) => (b.cree || 0) - (a.cree || 0));
 const docsOf = s => (s.docIds || []).map(id => S.files.find(f => f.id === id)).filter(Boolean);
+const fixMoji = t => { t = String(t ?? ''); if (!/[ÃÂ][\u0080-\u00BF]/.test(t)) return t; try { return decodeURIComponent(escape(t)); } catch { return t; } };
 const baseName = n => String(n).replace(/\.[a-z0-9]{1,5}$/i, '');
 const docKind = t => /pdf/.test(t) ? 'PDF' : /word|officedocument/.test(t) ? 'Word' : /^image\//.test(t) ? 'Image' : /^text\//.test(t) ? 'Texte' : 'Fichier';
 function fallbackPlan(s, n) {
@@ -144,7 +151,11 @@ Regroupe les séances en 3 à 6 modules progressifs. Ressources : 0 à 2 par sé
   if (!Array.isArray(j.modules)) throw new Error('Réponse inattendue de Gemini');
   return j.modules;
 }
+let busy = 0; // planning en cours : pas de rechargement depuis la base pendant ce temps
 async function buildPlan(s, useAI) {
+  busy++; try { if (!S.subjects.includes(s)) S.subjects.push(s); await put('subjects', s); return await buildPlan2(s, useAI); } finally { busy--; }
+}
+async function buildPlan2(s, useAI) {
   const n = Math.min(Math.max(studyDays(s, s.debut).length, 1), 150);
   let mods, ai = false;
   if (useAI && aiOn()) { try { mods = await aiPlan(s, n); ai = true; } catch (e) { toast('Gemini : ' + e.message + ' — plan simple utilisé.'); } }
@@ -292,7 +303,7 @@ function docEditor(id) {
 }
 async function addLibFiles(list) {
   const added = [];
-  for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now(), etat: 'lecture'}; await put('files', f); S.files.push(f); added.push(f); }
+  for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: fixMoji(file.name), type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now(), etat: 'lecture'}; await put('files', f); S.files.push(f); added.push(f); }
   route(); toast(list.length > 1 ? `${list.length} docs ajoutés, lecture en cours…` : 'Doc ajouté, lecture en cours…');
   for (const f of added) { await docText(f); if (/^(docs|lire-)/.test(location.hash.slice(1))) route(); }
   if (set.auto !== false) await autoPlan(added.filter(f => f.text && f.text.trim()));
@@ -527,6 +538,7 @@ function burst(x = innerWidth / 2, y = innerHeight / 3) {
   document.body.append(box); setTimeout(() => box.remove(), 1600);
 }
 function route() {
+  if (S.sessions.some(x => !subj(x.subjectId))) { const gone = S.sessions.filter(x => !subj(x.subjectId)); S.sessions = S.sessions.filter(x => subj(x.subjectId)); delMany('sessions', gone.map(x => x.id)).catch(() => {}); }
   const h = (location.hash || '#aujourdhui').slice(1), entering = h !== S.lastHash; S.lastHash = h;
   const v = h.startsWith('sujet-') ? 'sujets' : h.startsWith('lire-') ? 'docs' : h;
   const paint = () => {
@@ -879,8 +891,24 @@ addEventListener('keydown', e => {
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d && !d.contains(e.relatedTarget)) d.classList.remove('over'); });
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (!d) return; e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) addLibFiles([...e.dataTransfer.files]); });
 
+// Recharge l'état depuis la base, enlève les séances dont le sujet n'existe plus et répare les accents mal décodés.
+async function loadAll() {
+  [S.subjects, S.sessions, S.files] = await Promise.all([all('subjects'), all('sessions'), all('files')]);
+  const ids = new Set(S.subjects.map(z => z.id)), orphans = S.sessions.filter(x => !ids.has(x.subjectId));
+  if (orphans.length) { S.sessions = S.sessions.filter(x => ids.has(x.subjectId)); await delMany('sessions', orphans.map(x => x.id)); }
+  const fixed = {subjects: [], sessions: [], files: []};
+  const fx = (o, store, keys) => { let ch = false; for (const k of keys) { const v = fixMoji(o[k]); if (o[k] != null && v !== o[k]) { o[k] = v; ch = true; } } if (ch) fixed[store].push(o); };
+  S.subjects.forEach(o => fx(o, 'subjects', ['nom', 'objectif'])); S.sessions.forEach(o => fx(o, 'sessions', ['titre', 'contenu'])); S.files.forEach(o => fx(o, 'files', ['nom']));
+  for (const st of ['subjects', 'sessions', 'files']) if (fixed[st].length) await putMany(st, fixed[st]);
+  return orphans.length;
+}
+// Un autre onglet a pu changer les données : on recharge en revenant sur l'app.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !DB || $('#dlg').open || extracting.size || busy) return;
+  try { await loadAll(); route(); } catch {}
+});
 (async () => {
-  try { DB = await openDB(); [S.subjects, S.sessions, S.files] = await Promise.all([all('subjects'), all('sessions'), all('files')]); }
+  try { DB = await openDB(); const n = await loadAll(); if (n) setTimeout(() => toast(`${n} séance${n > 1 ? 's' : ''} sans sujet retirée${n > 1 ? 's' : ''} du calendrier.`), 800); }
   catch (e) { $('#view').innerHTML = '<p>Stockage indisponible dans ce navigateur (mode privé ?).</p>'; return; }
   await Promise.race([pingServer(), new Promise(r => setTimeout(r, 2500))]);
   route(); checkReminders(); setInterval(checkReminders, 30000);
