@@ -389,7 +389,18 @@ function sessionClaude(x) {
 async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { const a = document.createElement('textarea'); a.value = t; document.body.append(a); a.select(); let ok = false; try { ok = document.execCommand('copy'); } catch {} a.remove(); return ok; } }
 // La demande est aussi copiée : si Claude ne la pré-remplit pas (dans un projet), il suffit de la coller.
 function copyAsk(url) { const q = new URL(url).searchParams.get('q'); if (q) copyText(q).then(ok => ok && toast('Demande copiée : si elle n\'apparaît pas dans Claude, colle-la.')); }
-document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a.claude'); if (a) copyAsk(a.href); }, true);
+// Clic sur un lien Claude : on montre la demande, puis « Copier et ouvrir Claude ».
+// Marche partout (projet, appli mobile) même si Claude ne pré-remplit pas le message.
+function claudeDlg(url) {
+  const u = new URL(url), q = u.searchParams.get('q') || '', proj = u.pathname.startsWith('/project/');
+  claudeDlg.url = url; claudeDlg.q = q;
+  dlg(`<h2 style="margin-top:0">Expliquer avec Claude</h2>
+  <p class="small">${proj ? 'Ça s\'ouvre dans <b>ton projet Claude</b> lié à ce sujet (tes docs y sont déjà).' : 'Ça s\'ouvre dans <b>une nouvelle conversation</b> Claude, avec l\'extrait du cours dans la demande.'}
+  Si la demande n'est pas déjà écrite dans Claude, <b>colle-la</b> (appui long → Coller) puis envoie.</p>
+  <label for="cq">Ta demande</label><textarea id="cq" class="big" style="min-height:180px">${esc(q)}</textarea>
+  <div class="row" style="margin-top:14px"><button class="go" data-act="claudego">Copier et ouvrir Claude</button><button data-act="claudecopy">Copier seulement</button><button data-act="close">Annuler</button></div>`);
+}
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a.claude'); if (!a) return; e.preventDefault(); e.stopPropagation(); claudeDlg(a.href); }, true);
 const projInstructions = s => `Tu es mon tuteur pour « ${s.nom} »${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}. Les fichiers de ce projet sont mes cours.
 Quand je te demande d'expliquer une partie, retrouve-la dans les documents du projet et appuie-toi dessus : idée principale, notions clés définies simplement, exemple concret (chiffré si c'est du calcul), pièges fréquents, puis 3 questions courtes pour vérifier que j'ai compris. Indique le document et la page ou la section. Réponds en français. Écris les formules proprement (notation actuarielle conservée).
 Programme : ${studyOf(s.id).map(x => x.titre).join(' ; ')}`;
@@ -755,7 +766,12 @@ async function act(a, el) {
   if (a === 'claudesel') { const d = R.doc; if (!d) return;
     let t = String(getSelection()).trim(), where = 'le passage sélectionné';
     if (!t) { const i = R.playing && R.playing.kind === 'doc' ? narrator.index : (POS[d.id] || 0); t = d.sents.slice(Math.max(0, i - 2), i + 18).map(x => x.text).join(' '); where = 'le passage où j\'en suis'; }
-    const u = claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${d.title} (${where})`, t, '', projOf(subjOfDoc(d.id))); copyAsk(u); window.open(u, '_blank', 'noopener'); return; }
+    return claudeDlg(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${d.title} (${where})`, t, '', projOf(subjOfDoc(d.id)))); }
+  if (a === 'claudego' || a === 'claudecopy') {
+    const q = $('#cq') ? $('#cq').value : claudeDlg.q, u = new URL(claudeDlg.url); u.searchParams.set('q', q);
+    const copied = copyText(q);
+    if (a === 'claudego') { window.open(u.toString(), '_blank', 'noopener'); closeDlg(); }
+    return copied.then(ok => toast(ok ? (a === 'claudego' ? 'Demande copiée. Dans Claude, colle-la si elle n\'est pas déjà écrite.' : 'Demande copiée.') : 'Copie impossible : sélectionne le texte et copie-le à la main.')); }
   if (a === 'projsave') { const s = subj(id), v = $('#projurl').value.trim();
     if (v && !/^https:\/\/claude\.ai\/project\//.test(v)) return toast('Colle le lien d\'un projet Claude : il commence par https://claude.ai/project/');
     s.claudeUrl = v; await put('subjects', s); route(); return toast(v ? 'Projet Claude lié : les liens « Expliquer » s\'ouvrent maintenant dedans.' : 'Projet Claude retiré.'); }
