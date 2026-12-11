@@ -306,6 +306,58 @@ function track(s) {
   <g class="runner"><circle r="11"/><circle r="4"/></g></svg>
   <figcaption><span class="dot" style="--c:${esc(s.couleur)}"></span>${esc(s.nom)} <span class="muted">· ${Math.round(p * 100)} % du parcours</span></figcaption></figure>`;
 }
+/* ---------- mots de motivation ----------
+   Un mot du jour (le même toute la journée), un salut selon l'heure, une phrase selon où tu en es,
+   des encouragements pendant le chrono et des félicitations variées. */
+const MOTS = [
+  'Un tour après l\'autre. C\'est comme ça qu\'on finit la course.',
+  'Les champions ne s\'entraînent pas quand ils ont envie : ils s\'entraînent.',
+  'Vingt minutes aujourd\'hui valent mieux que trois heures la veille de l\'examen.',
+  'Ce que tu révises ce soir, tu le sais demain.',
+  'La régularité bat le talent quand le talent n\'est pas régulier.',
+  'Pas besoin d\'aller vite. Il faut juste ne pas s\'arrêter.',
+  'Chaque séance est un tour de piste de plus dans tes jambes.',
+  'Commence. La motivation arrive en courant.',
+  'Le plus dur, c\'est de lacer ses chaussures. Ouvre ton cours.',
+  'Tu ne cours pas contre les autres. Tu cours contre le toi d\'hier.',
+  'Un chapitre compris vaut mieux que trois chapitres survolés.',
+  'Le diplôme se gagne une séance à la fois.',
+  'Fatigué ? Fais juste les 10 premières minutes. Après, on verra.',
+  'Ce qui est flou aujourd\'hui sera clair à la révision de demain.',
+  'Les petits pas de chaque jour font les grands sprints de fin d\'année.',
+  'Ta future version te remercie déjà pour cette séance.',
+  'Discipline aujourd\'hui, liberté le jour de l\'examen.',
+  'Respire, concentre-toi, et lance le chrono.',
+  'Le dernier virage est toujours le plus beau. Tiens bon.',
+  'Personne ne voit l\'entraînement. Tout le monde voit le résultat.',
+  'Une page, puis une autre. C\'est déjà une victoire.',
+  'Tu as déjà fait le plus difficile : tu as commencé ce parcours.',
+  'Apprendre, c\'est comme courir : ça devient facile en le faisant.',
+  'Garde le rythme. La ligne d\'arrivée approche.',
+  'Ce n\'est pas la vitesse qui compte, c\'est la constance.',
+  'Mets ton téléphone loin, ton cours devant toi, et fonce.',
+  'Chaque notion apprise est un obstacle franchi.',
+  'Tu es plus proche du but qu\'hier.',
+  'Les grandes réussites sont faites de séances ordinaires.',
+  'Aujourd\'hui, tu t\'entraînes. Le jour J, tu cours.'];
+const WIN = ['Tour validé, bien joué !', 'Encore un tour dans les jambes. Bravo !', 'Excellent ! Ta régularité paie.', 'Séance bouclée. Tu avances, continue !',
+  'Ligne franchie ! Note vite ce que tu as retenu.', 'Bravo ! Un pas de plus vers l\'examen.', 'Tu gères. Prends 5 minutes de pause, tu les as méritées.'];
+const GO = ['C\'est parti ! Concentre-toi, tu peux le faire.', 'Départ ! Téléphone de côté, on fonce.', 'Top départ. Un tour à la fois.', 'À toi de jouer !'];
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const motDuJour = (d = today()) => MOTS[[...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % MOTS.length];
+const hello = () => { const h = new Date().getHours(); return h < 5 ? 'Encore debout ? Ne veille pas trop' : h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir'; };
+function cheer(left, done, streak) {
+  if (!left && done) return streak > 1 ? `${streak} jours de suite. Tu es en feu, garde cette série !` : 'Journée bouclée. Repose-toi, tu l\'as bien mérité.';
+  if (!left) return 'Pas de séance aujourd\'hui : récupère, la course reprend demain.';
+  if (done) return `Déjà ${done} de faite${done > 1 ? 's' : ''}. Plus que ${left}, tu y es presque !`;
+  if (streak > 1) return `${streak} jours de suite : ne casse pas la série aujourd'hui !`;
+  return left > 1 ? 'Commence par la première. Le reste suivra.' : 'Une seule séance et la journée est gagnée.';
+}
+// encouragement du chrono selon le temps écoulé
+const chronoCheer = f => f >= 1 ? 'Ligne d\'arrivée ! Valide ta séance.' : f >= .9 ? 'Sprint final, plus que quelques minutes !' : f >= .75 ? 'Dernier virage, tiens bon !' :
+  f >= .5 ? 'Mi-parcours. Tu fais du bon travail.' : f >= .25 ? 'Bon rythme, continue comme ça.' : 'Départ lancé. Reste concentré.';
+const REST = ['Repos', 'Récupération', 'Jour off', 'Pause méritée'];
+
 function hero(list, extra) {
   const d = new Date(), t = today(), nm = d.getHours() * 60 + d.getMinutes();
   const left = list.filter(x => !x.fait), done = list.length - left.length, mn = left.reduce((a, x) => a + x.duree, 0);
@@ -323,10 +375,12 @@ function hero(list, extra) {
     <div class="row"><button class="go" data-act="chrono" data-id="${esc(nx.id)}">Lancer le chrono · ${esc(nx.duree)} min</button><button data-act="opensess" data-id="${esc(nx.id)}">Voir la séance</button></div></div>`; }
   else if (list.length) bib = `<div class="bib won"><span class="bn" aria-hidden="true">${done}</span><div class="bt"><b>Journée bouclée.</b><span class="small">${done} séance${done > 1 ? 's' : ''} validée${done > 1 ? 's' : ''} aujourd'hui. Pense à noter ce que tu as retenu.</span></div></div>`;
   const ms = mainSubject(list);
-  return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))}</p>
+  return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))} · ${esc(hello())}</p>
   ${extra || `<h1>${left.length ? `Encore <em>${left.length}</em> séance${left.length > 1 ? 's' : ''} aujourd'hui` : list.length ? 'Tout est fait, <em>bravo</em>' : 'Jour de repos'}</h1>
+  <p class="cheer">${esc(cheer(left.length, done, streak))}</p>
   ${bib}
-  <ul class="stats"><li><b><span data-count="${done}">${done}</span>/${list.length}</b><span>séances du jour</span></li><li><b data-count="${streak}">${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}</div>
+  <ul class="stats"><li><b><span data-count="${done}">${done}</span>/${list.length}</b><span>séances du jour</span></li><li><b data-count="${streak}">${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}
+  <blockquote class="motiv"><span>Mot du jour</span>${esc(motDuJour())}</blockquote></div>
   ${ms ? track(ms) : `<figure class="track" data-p="0"><svg viewBox="0 0 400 220" aria-hidden="true"><rect class="tartan" x="16" y="16" width="368" height="188" rx="94"/><rect class="infield" x="48" y="48" width="304" height="124" rx="62"/><path class="mid" d="${CL}"/><text class="jl" x="200" y="124">Prêt ?</text><g class="runner"><circle r="11"/><circle r="4"/></g></svg></figure>`}</section>`;
 }
 function vToday() {
@@ -351,7 +405,7 @@ function vWeek() {
   <div class="row"><button data-act="wk" data-d="-1" aria-label="Semaine précédente">←</button><button data-act="wk" data-d="0">Aujourd'hui</button><button data-act="wk" data-d="1" aria-label="Semaine suivante">→</button></div></div>
   <div class="week">${days.map(d => `<div class="col ${d === t ? 'today' : ''}"><h3>${esc(parseD(d).toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric'}))}</h3>
   ${S.sessions.filter(x => x.date === d).sort((a, b) => a.heure.localeCompare(b.heure)).map(x => { const s = subj(x.subjectId) || {};
-    return `<div class="evw"><button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>${sessLinks(x, true)}</div>`; }).join('')}</div>`).join('')}</div>`;
+    return `<div class="evw"><button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>${sessLinks(x, true)}</div>`; }).join('') || `<p class="rest">${REST[parseD(d).getDate() % REST.length]}</p>`}</div>`).join('')}</div>`;
 }
 
 function vSubjects() {
@@ -735,9 +789,9 @@ function chrono(id) {
   CH = {id, total: x.duree * 60, left: x.duree * 60, run: true, last: Date.now()};
   dlg(`<div class="chrono" style="--c:${esc(s.couleur)}"><span class="small muted">${esc(s.nom)}</span><h2 style="margin-top:4px">${esc(x.titre)}</h2>
   <div class="cwrap"><svg class="cring" viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="96"/><circle class="v" cx="110" cy="110" r="96" pathLength="100"/></svg><div class="clock" id="clock" role="timer">--:--</div></div>
-  <p class="small">${esc(x.contenu)}</p>
+  <p class="ccheer" id="ccheer" aria-live="polite">${esc(chronoCheer(0))}</p><p class="small">${esc(x.contenu)}</p>
   <div class="row" style="justify-content:center"><button data-act="chpause" id="chp">Pause</button><button class="go" data-act="chdone" data-id="${esc(id)}">J'ai fini</button><button data-act="chstop">Arrêter</button></div></div>`);
-  tick(); CH.h = setInterval(tick, 250);
+  tick(); CH.h = setInterval(tick, 250); toast(pick(GO));
 }
 function tick() {
   if (!CH) return; const c = $('#clock');
@@ -745,6 +799,7 @@ function tick() {
   const now = Date.now(); if (CH.run) CH.left -= (now - CH.last) / 1000; CH.last = now;
   const l = Math.max(0, CH.left); c.textContent = `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
   $('.cring .v').style.strokeDashoffset = (100 * (1 - l / CH.total)).toFixed(2);
+  const cc = $('#ccheer'), msg = chronoCheer(1 - l / CH.total); if (cc && cc.textContent !== msg) cc.textContent = msg;
   if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end');
     if (set.notif && 'Notification' in window && Notification.permission === 'granted') try { new Notification('Temps écoulé', {body: 'Valide ta séance et note ce que tu as retenu.'}); } catch {} }
 }
@@ -876,7 +931,7 @@ async function act(a, el) {
   if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
   if (a === 'chdone') { if (CH) clearInterval(CH.h); CH = null; const x = S.sessions.find(y => y.id === id);
     if (!x.fait) { x.fait = true; S.justDone = id; await put('sessions', x); }
-    closeDlg(); route(); burst(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
+    closeDlg(); route(); burst(); sessDlg(id); return toast(pick(WIN)); }
   if (a === 'demo') return demo();
   if (a === 'wk') { S.weekOff = el.dataset.d === '0' ? 0 : S.weekOff + +el.dataset.d; return route(); }
   if (a === 'editplan') return editPlan(id);
@@ -993,7 +1048,7 @@ document.addEventListener('submit', async e => {
     if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id); if (!x.fait && fd.get('fait') === 'on') S.justDone = x.id;
       Object.assign(x, {date: fd.get('date') || x.date, heure: fd.get('heure') || x.heure, fait: fd.get('fait') === 'on', notes: {appris: fd.get('appris'), compris: fd.get('compris'), flou: fd.get('flou')}});
       const u = safeUrl(fd.get('lu')); if (u) x.liens.push({titre: fd.get('lt') || u, url: u});
-      await put('sessions', x); closeDlg(); const won = S.justDone === x.id; route(); if (won) burst(); toast(won ? 'Tour validé, bien joué.' : 'Séance enregistrée.'); }
+      await put('sessions', x); closeDlg(); const won = S.justDone === x.id; route(); if (won) burst(); toast(won ? pick(WIN) : 'Séance enregistrée.'); }
   } catch (err) { toast(err.message); const g = $('#go'); if (g) { g.disabled = false; g.textContent = 'Ranger dans l\'agenda'; } }
 });
 document.addEventListener('change', async e => {
