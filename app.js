@@ -85,21 +85,39 @@ async function schedule(s, from) {
   S.sessions.push(...revs);
   await putMany('sessions', [...todo, ...revs]);
 }
+const libDocs = () => S.files.filter(f => f.lib).sort((a, b) => (b.cree || 0) - (a.cree || 0));
+const docsOf = s => (s.docIds || []).map(id => S.files.find(f => f.id === id)).filter(Boolean);
+const baseName = n => String(n).replace(/\.[a-z0-9]{1,5}$/i, '');
+const docKind = t => /pdf/.test(t) ? 'PDF' : /^image\//.test(t) ? 'Image' : /^text\//.test(t) ? 'Texte' : 'Fichier';
 function fallbackPlan(s, n) {
+  const docs = docsOf(s);
+  if (docs.length) {
+    const tot = docs.reduce((a, d) => a + Math.max(d.taille, 1), 0); let rest = n;
+    return docs.map((d, i) => { const k = i === docs.length - 1 ? Math.max(rest, 1) : Math.max(1, Math.round(n * Math.max(d.taille, 1) / tot)); rest -= k;
+      return {titre: baseName(d.nom), objectifs: `Couvrir « ${d.nom} »`, seances: Array.from({length: k}, (_, j) => ({titre: `${baseName(d.nom)} — partie ${j + 1}/${k}`,
+        contenu: `Lis la partie ${j + 1} sur ${k} de « ${d.nom} ». Résume-la en 5 lignes et note ce qui reste flou.`, docId: d.id, ressources: []}))}; });
+  }
   const parts = ['Découverte et bases', 'Pratique guidée', 'Approfondissement', 'Projet et consolidation'];
   const per = Math.ceil(n / parts.length);
   return parts.map((t, m) => ({titre: t, objectifs: '', seances: Array.from({length: Math.max(0, Math.min(per, n - m * per))}, (_, k) =>
     ({titre: `${t} — séance ${k + 1}`, contenu: `Travaille « ${s.nom} » : ${t.toLowerCase()}. Note ce que tu as compris à la fin.`, ressources: []}))})).filter(m => m.seances.length);
 }
 async function aiPlan(s, n) {
-  const prompt = `Tu es un planificateur pédagogique. Crée un programme d'apprentissage en français.
+  const docs = docsOf(s), parts = []; let tot = 0;
+  for (const [i, d] of docs.entries()) {
+    if (/^text\//.test(d.type)) parts.push({text: `--- Document ${i + 1} : ${d.nom} ---\n${(await d.blob.text()).slice(0, 200000)}`});
+    else if (/^(application\/pdf|image\/)/.test(d.type) && (tot += d.taille) < 18e6) parts.push({inline_data: {mime_type: d.type, data: await b64(d.blob)}});
+  }
+  const docTxt = docs.length ? `\nDocuments joints (numérotés) : ${docs.map((d, i) => `${i + 1}. ${d.nom}`).join(' ; ')}.
+Le programme doit couvrir CES documents, dans un ordre logique. Pour chaque séance, ajoute "doc" (numéro du document à étudier) et "partie" (chapitre, section ou pages précises).` : '';
+  const prompt = `Tu es un planificateur pédagogique. Crée un programme d'apprentissage en français.${docTxt}
 Sujet : ${s.nom}
 Objectif : ${s.objectif || 'maîtriser les bases'}
 Niveau actuel : ${s.niveau}
 Nombre de séances : EXACTEMENT ${n}, de ${s.duree} minutes chacune.
-Réponds uniquement en JSON : {"modules":[{"titre":"","objectifs":"","seances":[{"titre":"","contenu":"ce que je fais pendant la séance, 2 à 3 phrases concrètes","ressources":[{"titre":"","url":""}]}]}]}
+Réponds uniquement en JSON : {"modules":[{"titre":"","objectifs":"","seances":[{"titre":"","contenu":"ce que je fais pendant la séance, 2 à 3 phrases concrètes",${docs.length ? '"doc":1,"partie":"",' : ''}"ressources":[{"titre":"","url":""}]}]}]}
 Regroupe les séances en 3 à 6 modules progressifs. Ressources : 0 à 2 par séance, uniquement des liens fiables et stables (documentation officielle, cours reconnus).`;
-  const txt = await gemini([{role: 'user', parts: [{text: prompt}]}], {json: true});
+  const txt = await gemini([{role: 'user', parts: [...parts, {text: prompt}]}], {json: true});
   const j = JSON.parse(txt.replace(/^```(json)?|```$/g, '').trim());
   if (!Array.isArray(j.modules)) throw new Error('Réponse inattendue de Gemini');
   return j.modules;
@@ -111,11 +129,12 @@ async function buildPlan(s, useAI) {
   if (!mods) mods = fallbackPlan(s, n);
   const old = sessOf(s.id).filter(x => !x.fait);
   await delMany('sessions', old.map(x => x.id)); S.sessions = S.sessions.filter(x => !old.includes(x));
-  const done = studyOf(s.id).length; let k = done;
+  const done = studyOf(s.id).length; let k = done; const docs = docsOf(s);
   s.modules = mods.map(m => ({titre: String(m.titre || 'Module'), objectifs: String(m.objectifs || '')}));
   const items = [];
   mods.forEach((m, mi) => (m.seances || []).forEach(x => items.push({id: uid(), subjectId: s.id, type: 'etude', ordre: k++, module: mi,
-    titre: String(x.titre || 'Séance'), contenu: String(x.contenu || ''), fait: false, notes: {appris: '', compris: '', flou: ''},
+    titre: String(x.titre || 'Séance'), docId: x.docId || (docs[(+x.doc || 0) - 1] || {}).id || null,
+    contenu: String(x.contenu || '') + (x.partie && docs[(+x.doc || 0) - 1] ? `\nÀ étudier : « ${docs[+x.doc - 1].nom} », ${x.partie}.` : ''), fait: false, notes: {appris: '', compris: '', flou: ''},
     liens: (x.ressources || []).filter(r => safeUrl(r.url)).map(r => ({titre: String(r.titre || r.url), url: r.url}))})));
   S.sessions.push(...items); await put('subjects', s);
   await schedule(s, s.debut > today() ? s.debut : today());
@@ -162,7 +181,7 @@ function hero(list, extra) {
   return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))}</p>
   ${extra || `<h1>${left.length ? `Encore <em>${left.length}</em> séance${left.length > 1 ? 's' : ''} aujourd'hui` : list.length ? 'Tout est fait, <em>bravo</em>' : 'Jour de repos'}</h1>
   ${bib}
-  <ul class="stats"><li><b>${done}/${list.length}</b><span>séances du jour</span></li><li><b>${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}</div>
+  <ul class="stats"><li><b><span data-count="${done}">${done}</span>/${list.length}</b><span>séances du jour</span></li><li><b data-count="${streak}">${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}</div>
   ${ms ? track(ms) : `<figure class="track" data-p="0"><svg viewBox="0 0 400 220" aria-hidden="true"><rect class="tartan" x="16" y="16" width="368" height="188" rx="94"/><rect class="infield" x="48" y="48" width="304" height="124" rx="62"/><path class="mid" d="${CL}"/><text class="jl" x="200" y="124">Prêt ?</text><g class="runner"><circle r="11"/><circle r="4"/></g></svg></figure>`}</section>`;
 }
 function vToday() {
@@ -197,7 +216,7 @@ function vSubjects() {
 
 function vSubject(id) {
   const s = subj(id); if (!s) return '<p>Sujet introuvable.</p>';
-  const st = studyOf(id), files = S.files.filter(f => f.subjectId === id);
+  const st = studyOf(id), files = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)];
   const journal = sessOf(id).filter(x => x.notes && (x.notes.appris || x.notes.compris || x.notes.flou)).reverse();
   return `<p><a href="#sujets">← Sujets</a></p><div class="spread"><div><h1><span class="dot" style="--c:${esc(s.couleur)};width:16px;height:16px"></span>${esc(s.nom)}</h1><p class="muted">${esc(s.objectif)} · niveau ${esc(s.niveau)} · ${esc(s.jours.map(j => JOURS[j]).join(', '))} à ${esc(s.heure)}</p></div>
   <div class="row"><button data-act="resched" data-id="${esc(id)}">Réorganiser la suite</button><button data-act="regen" data-id="${esc(id)}">Regénérer le programme</button><button class="danger" data-act="delsubj" data-id="${esc(id)}">Supprimer</button></div></div>
@@ -213,12 +232,39 @@ function vSubject(id) {
     <div class="spread" style="margin-top:8px"><label class="small" style="display:flex;gap:6px;margin:0"><input type="checkbox" id="withFiles" style="width:auto"> Joindre les fichiers du sujet</label><button class="pri">Envoyer</button></div></form>
   <h2>Liens</h2><ul class="list">${(s.liens || []).map((l, i) => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a><button class="link" data-act="dellink" data-id="${esc(id)}" data-i="${i}">retirer</button></li>`).join('')}</ul>
   <form id="linkf" data-id="${esc(id)}" class="row"><input name="t" placeholder="Titre" style="flex:1 1 140px"><input name="u" type="url" placeholder="https://…" required style="flex:2 1 200px"><button>Ajouter</button></form>
-  <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${esc(Math.ceil(f.taille / 1024))} Ko</span><button class="link" data-act="delfile" data-fid="${esc(f.id)}">supprimer</button></li>`).join('')}</ul>
+  <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${f.lib ? 'doc lié · ' : ''}${esc(Math.ceil(f.taille / 1024))} Ko</span>${f.lib ? '' : `<button class="link" data-act="delfile" data-fid="${esc(f.id)}">supprimer</button>`}</li>`).join('')}</ul>
   <label class="btn">Ajouter un fichier<input type="file" multiple hidden data-upload="${esc(id)}"></label></section></div>
   <h2>Journal</h2>${journal.length ? journal.map(x => `<div class="journal"><b>${esc(parseD(x.date).toLocaleDateString('fr-FR'))} · ${esc(x.titre)}</b>
     ${x.notes.appris ? `<div><span class="muted small">Appris :</span> ${esc(x.notes.appris)}</div>` : ''}${x.notes.compris ? `<div><span class="muted small">Compris :</span> ${esc(x.notes.compris)}</div>` : ''}${x.notes.flou ? `<div><span class="muted small">Encore flou :</span> ${esc(x.notes.flou)}</div>` : ''}</div>`).join('') : '<p class="muted">Rien encore. Après une séance, ouvre-la et note ce que tu as retenu : tout se retrouve ici, du plus récent au plus ancien.</p>'}`;
 }
 
+function vDocs() {
+  const docs = libDocs(), sel = S.sel || (S.sel = new Set());
+  return `<div class="spread"><div><p class="kick">Ta bibliothèque</p><h1>Mes <em>docs</em></h1></div><button data-act="docedit">Écrire un doc</button></div>
+  <p class="lead">Dépose tes cours, polycopiés ou notes. Coche ceux que tu veux réviser : Gemini les lit et fait le planning d'étude à partir de leur contenu.</p>
+  <label class="drop" id="drop"><input type="file" multiple hidden data-libupload accept=".pdf,.txt,.md,.csv,image/*,application/pdf,text/*">
+  <span class="dsheet" aria-hidden="true"><i></i><i></i><i></i></span><b>Glisse tes fichiers ici</b><span class="muted small">ou touche pour choisir · PDF, images, texte</span></label>
+  ${docs.length ? `<ul class="docs">${docs.map(d => { const used = S.subjects.filter(z => (z.docIds || []).includes(d.id));
+    return `<li class="doc ${sel.has(d.id) ? 'sel' : ''}"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}" ${sel.has(d.id) ? 'checked' : ''}><span class="kind k-${esc(docKind(d.type))}">${esc(docKind(d.type))}</span></label>
+    <a href="#" class="dname" data-act="openfile" data-fid="${esc(d.id)}">${esc(d.nom)}</a>
+    <span class="muted small">${esc(Math.max(1, Math.ceil(d.taille / 1024)))} Ko${used.length ? ` · planifié dans ${used.map(z => esc(z.nom)).join(', ')}` : ''}</span>
+    <span class="row">${/^text\//.test(d.type) ? `<button class="link" data-act="docedit" data-id="${esc(d.id)}">modifier</button>` : ''}<button class="link" data-act="docdel" data-id="${esc(d.id)}">supprimer</button></span></li>`; }).join('')}</ul>`
+    : `<div class="empty"><p>Aucun doc pour l'instant. Ajoute un PDF de cours ou écris tes notes : ils pourront devenir un planning d'étude.</p></div>`}
+  <div class="planbar ${sel.size ? 'on' : ''}"><span><b>${sel.size}</b> doc${sel.size > 1 ? 's' : ''} sélectionné${sel.size > 1 ? 's' : ''}</span><button class="go" data-act="plandocs" ${sel.size ? '' : 'disabled'}>Faire mon planning d'étude</button></div>`;
+}
+function docEditor(id) {
+  const d = id && S.files.find(f => f.id === id);
+  const fill = async () => { if (d) $('#dtxt').value = await d.blob.text(); };
+  dlg(`<h2 style="margin-top:0">${d ? 'Modifier le doc' : 'Nouveau doc'}</h2><form id="docf" data-id="${esc(id || '')}">
+  <label for="dt">Titre</label><input id="dt" name="titre" required value="${esc(d ? baseName(d.nom) : '')}" placeholder="Ex. Chapitre 3 — Provisions techniques">
+  <label for="dtxt">Contenu</label><textarea id="dtxt" name="texte" class="big" placeholder="Colle ou écris ton cours, tes notes, un plan…"></textarea>
+  <div class="row" style="margin-top:16px"><button class="pri">Enregistrer</button><button type="button" data-act="close">Annuler</button></div></form>`);
+  fill();
+}
+async function addLibFiles(list) {
+  for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now()}; await put('files', f); S.files.push(f); }
+  route(); toast(list.length > 1 ? `${list.length} docs ajoutés.` : 'Doc ajouté.');
+}
 function vSettings() {
   return `<h1>Réglages</h1>
   <h2>Assistant Gemini</h2>
@@ -243,15 +289,35 @@ function md(t) {
 }
 
 const RM = matchMedia('(prefers-reduced-motion: reduce)');
+// apparition au défilement : chaque lot qui entre à l'écran arrive en cascade
+const IO = 'IntersectionObserver' in window ? new IntersectionObserver(es => {
+  es.filter(e => e.isIntersecting).forEach((e, i) => { e.target.style.transitionDelay = `${Math.min(i, 12) * 55}ms`; e.target.classList.add('in'); IO.unobserve(e.target); });
+}, {rootMargin: '0px 0px -6% 0px'}) : {observe: n => n.classList.add('in'), unobserve() {}};
+function countUp(n) {
+  const end = +n.dataset.count, suf = n.dataset.suf || '', t0 = performance.now() + 400, D = 1100;
+  const f = now => { const k = Math.max(0, Math.min(1, (now - t0) / D)); n.textContent = Math.round(end * (1 - Math.pow(1 - k, 3))) + suf; if (k < 1) requestAnimationFrame(f); };
+  n.textContent = '0' + suf; requestAnimationFrame(f);
+}
+// confettis aux couleurs du stade quand une séance est validée
+function burst(x = innerWidth / 2, y = innerHeight / 3) {
+  if (RM.matches) return; const box = document.createElement('div'); box.className = 'burst'; box.style.left = x + 'px'; box.style.top = y + 'px';
+  const cols = ['#d2492a', '#2c8a4b', '#e4ff3a', '#ffffff', '#2563eb'];
+  box.innerHTML = Array.from({length: 34}, (_, i) => { const a = Math.random() * Math.PI * 2, r = 90 + Math.random() * 170;
+    return `<i style="--x:${Math.cos(a) * r}px;--y:${Math.sin(a) * r - 60}px;--r:${Math.random() * 720 - 360}deg;--d:${Math.random() * .15}s;background:${cols[i % cols.length]}"></i>`; }).join('');
+  document.body.append(box); setTimeout(() => box.remove(), 1600);
+}
 function route() {
   const h = (location.hash || '#aujourdhui').slice(1), entering = h !== S.lastHash; S.lastHash = h;
   const v = h.startsWith('sujet-') ? 'sujets' : h;
   const paint = () => {
     document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
     const el = $('#view');
-    el.innerHTML = h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : vToday();
+    el.innerHTML = h.startsWith('sujet-') ? vSubject(h.slice(6)) : h === 'calendrier' ? vWeek() : h === 'sujets' ? vSubjects() : h === 'reglages' ? vSettings() : h === 'docs' ? vDocs() : vToday();
     el.classList.toggle('enter', entering);
-    el.querySelectorAll('.day>li,.subjects>li,.col,.mod li,.journal,.list li').forEach(n => n.style.setProperty('--i', Math.min([...n.parentElement.children].indexOf(n), 14)));
+    if (entering && !RM.matches) {
+      el.querySelectorAll('.day>li,.subjects>li,.col,.mod li,.journal,.list li,.doc,.side,h2').forEach(n => { n.classList.add('rv'); IO.observe(n); });
+      el.querySelectorAll('[data-count]').forEach(countUp);
+    }
     el.querySelectorAll('.track').forEach(tr => runTrack(tr, entering && !RM.matches));
     const c = $('#chat'); if (c) c.scrollTop = c.scrollHeight;
     S.justDone = null;
@@ -292,10 +358,11 @@ const dlg = html => { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!
 const closeDlg = () => $('#dlg').close();
 
 /* ---------- formulaires ---------- */
-function newForm() {
-  const t = today(), f = ymd(addDays(new Date(), 42));
-  dlg(`<h2 style="margin-top:0">Que veux-tu apprendre ?</h2><form id="newf">
-  <label for="n">Sujet, cours, module ou compétence</label><input id="n" name="nom" required placeholder="Ex. Python, Anatomie module 2, Excel avancé">
+function newForm(docIds = []) {
+  const t = today(), f = ymd(addDays(new Date(), 42)), docs = docIds.map(i => S.files.find(x => x.id === i)).filter(Boolean);
+  dlg(`<h2 style="margin-top:0">${docs.length ? 'Planifier mes docs' : 'Que veux-tu apprendre ?'}</h2><form id="newf"><input type="hidden" name="docs" value="${esc(docIds.join(','))}">
+  ${docs.length ? `<ul class="chips">${docs.map(d => `<li><span class="kind k-${esc(docKind(d.type))}">${esc(docKind(d.type))}</span>${esc(d.nom)}</li>`).join('')}</ul>` : ''}
+  <label for="n">Sujet, cours, module ou compétence</label><input id="n" name="nom" required value="${esc(docs.length ? baseName(docs[0].nom) : '')}" placeholder="Ex. Python, Anatomie module 2, Excel avancé">
   <label for="o">Ton objectif</label><input id="o" name="objectif" placeholder="Ex. réussir l'examen du 20 janvier">
   <div class="grid2"><div><label for="lv">Niveau</label><select id="lv" name="niveau"><option>débutant</option><option>intermédiaire</option><option>avancé</option></select></div>
   <div><label for="c">Couleur</label><select id="c" name="couleur">${COLORS.map((c, i) => `<option value="${c}" ${i === S.subjects.length % COLORS.length ? 'selected' : ''}>${COLOR_NAMES[i]}</option>`).join('')}</select></div>
@@ -303,13 +370,13 @@ function newForm() {
   <div><label for="h">Heure de la séance</label><input id="h" type="time" name="heure" value="18:00" required></div><div><label for="du">Durée (min)</label><input id="du" type="number" name="duree" value="60" min="15" max="240" required></div>
   <div><label for="rv">Révision chaque jour (min)</label><input id="rv" type="number" name="revision" value="15" min="0" max="90"></div></div>
   <label>Jours d'étude</label><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="j" value="${d}" ${d > 0 && d < 6 ? 'checked' : ''}>${JOURS[d]}</label>`).join('')}</div>
-  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="ai" ${set.key ? 'checked' : 'disabled'} style="width:auto"> Faire le programme avec Gemini ${set.key ? '' : '<span class="muted small">(ajoute ta clé dans Réglages)</span>'}</label>
+  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="ai" ${set.key ? 'checked' : 'disabled'} style="width:auto"> ${docs.length ? 'Gemini lit mes docs et fait le programme' : 'Faire le programme avec Gemini'} ${set.key ? '' : `<span class="muted small">(ajoute ta clé dans Réglages${docs.length ? ' ; sans elle, les docs sont découpés en parties égales' : ''})</span>`}</label>
   <div class="row" style="margin-top:18px"><button class="pri" id="go">Ranger dans l'agenda</button><button type="button" data-act="close">Annuler</button></div></form>`);
 }
 async function createSubject(fd) {
   const s = {id: uid(), nom: fd.get('nom').trim(), objectif: fd.get('objectif').trim(), niveau: fd.get('niveau'), couleur: fd.get('couleur'),
     debut: fd.get('debut'), fin: fd.get('fin'), heure: fd.get('heure'), duree: +fd.get('duree'), revision: +fd.get('revision') || 0,
-    jours: fd.getAll('j').map(Number), modules: [], liens: [], chat: [], cree: Date.now()};
+    jours: fd.getAll('j').map(Number), modules: [], liens: [], chat: [], cree: Date.now(), docIds: (fd.get('docs') || '').split(',').filter(Boolean)};
   if (!s.jours.length) return toast('Choisis au moins un jour.');
   if (s.fin < s.debut) return toast('La date limite doit être après le début.');
   S.subjects.push(s); const ai = await buildPlan(s, fd.get('ai') === 'on');
@@ -330,7 +397,7 @@ function sessDlg(id) {
   <label>Liens de la séance</label><ul class="list">${x.liens.map(l => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a></li>`).join('') || '<li class="muted small">Aucun lien</li>'}</ul>
   <div class="row"><input name="lt" placeholder="Titre du lien" style="flex:1 1 140px"><input name="lu" type="url" placeholder="https://…" style="flex:2 1 200px"></div>
   <div class="row" style="margin-top:18px"><button class="pri">Enregistrer</button><a class="btn" href="${esc(gcal)}" target="_blank" rel="noopener">Ajouter à Google Agenda</a>
-  <button type="button" data-act="explain" data-id="${esc(id)}">Demander à l'assistant</button><button type="button" data-act="close">Fermer</button></div></form>`);
+  ${x.docId && S.files.some(f => f.id === x.docId) ? `<button type="button" data-act="opendoc" data-id="${esc(x.docId)}">Ouvrir le doc</button>` : ''}<button type="button" data-act="explain" data-id="${esc(id)}">Demander à l'assistant</button><button type="button" data-act="close">Fermer</button></div></form>`);
 }
 
 /* ---------- actions ---------- */
@@ -346,7 +413,7 @@ Journal de l'utilisateur :\n${notes || '(vide)'}\nLiens enregistrés : ${(s.lien
   const contents = s.chat.slice(-20).map(m => ({role: m.role, parts: [{text: m.text}]}));
   try {
     if ($('#withFiles') && $('#withFiles').checked) {
-      const fs = S.files.filter(f => f.subjectId === id && /^(application\/pdf|image\/|text\/)/.test(f.type)); let tot = 0;
+      const fs = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)].filter(f => /^(application\/pdf|image\/|text\/)/.test(f.type)); let tot = 0;
       for (const f of fs) { if ((tot += f.taille) > 15e6) break; contents[contents.length - 1].parts.unshift({inline_data: {mime_type: f.type, data: await b64(f.blob)}}); }
     }
     s.chat.push({role: 'model', text: await gemini(contents, {system})});
@@ -358,13 +425,19 @@ async function act(a, el) {
   const id = el.dataset.id;
   if (a === 'close') return closeDlg();
   if (a === 'new') return newForm();
+  if (a === 'docedit') return docEditor(id);
+  if (a === 'plandocs') return newForm([...(S.sel || [])]);
+  if (a === 'docdel') { const d = S.files.find(f => f.id === id), used = S.subjects.filter(z => (z.docIds || []).includes(id));
+    dlg(`<h2 style="margin-top:0">Supprimer « ${esc(d.nom)} » ?</h2><p>${used.length ? 'Il est lié à : ' + used.map(z => esc(z.nom)).join(', ') + '. Les séances restent, mais le doc ne sera plus joint.' : 'Ce doc sera effacé de cet appareil.'}</p><div class="row"><button class="pri danger" data-act="docdel2" data-id="${esc(id)}">Supprimer</button><button data-act="close">Annuler</button></div>`); return; }
+  if (a === 'docdel2') { await del('files', id); S.files = S.files.filter(f => f.id !== id); if (S.sel) S.sel.delete(id);
+    for (const z of S.subjects.filter(z => (z.docIds || []).includes(id))) { z.docIds = z.docIds.filter(x => x !== id); await put('subjects', z); } closeDlg(); return route(); }
   if (a === 'chrono') return chrono(id);
   if (a === 'opensess') return sessDlg(id);
   if (a === 'chpause' && CH) { CH.run = !CH.run; CH.last = Date.now(); el.textContent = CH.run ? 'Pause' : 'Reprendre'; return; }
   if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
   if (a === 'chdone') { if (CH) clearInterval(CH.h); CH = null; const x = S.sessions.find(y => y.id === id);
     if (!x.fait) { x.fait = true; S.justDone = id; await put('sessions', x); }
-    closeDlg(); route(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
+    closeDlg(); route(); burst(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
   if (a === 'demo') return demo();
   if (a === 'wk') { S.weekOff = el.dataset.d === '0' ? 0 : S.weekOff + +el.dataset.d; return route(); }
   if (a === 'resched') { await schedule(subj(id), today()); route(); return toast('Les séances restantes repartent d\'aujourd\'hui.'); }
@@ -375,7 +448,8 @@ async function act(a, el) {
   if (a === 'ask') return ask(id, el.dataset.q);
   if (a === 'explain') { const x = S.sessions.find(y => y.id === id); closeDlg(); location.hash = 'sujet-' + x.subjectId; route(); return ask(x.subjectId, `Explique-moi la séance « ${x.titre} » : ${x.contenu}` + (x.notes.flou ? ` Ce qui reste flou pour moi : ${x.notes.flou}` : '')); }
   if (a === 'dellink') { const s = subj(id); s.liens.splice(+el.dataset.i, 1); await put('subjects', s); return route(); }
-  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
+  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && /^text\//.test(f.type)) return docEditor(f.id); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
+  if (a === 'opendoc') { const f = S.files.find(y => y.id === id); if (!f) return toast('Ce doc a été supprimé.'); if (/^text\//.test(f.type)) return docEditor(f.id); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
   if (a === 'delfile') { await del('files', el.dataset.fid); S.files = S.files.filter(f => f.id !== el.dataset.fid); return route(); }
   if (a === 'savekey' || a === 'testkey') { set.key = $('#key').value.trim(); set.model = $('#model').value; saveSet(); if (a === 'savekey') return toast('Réglages enregistrés.');
     el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast('Gemini répond, la clé fonctionne.'); } catch (e) { toast(e.message); } el.disabled = false; return; }
@@ -440,16 +514,27 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, fd = new FormData(f);
   try {
-    if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Gemini prépare le programme…'; await createSubject(fd); }
+    if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Gemini prépare le programme…';
+      if (fd.get('ai') === 'on') { $('#dlg').scrollTop = 0; f.insertAdjacentHTML('afterbegin', `<div class="reading" aria-live="polite"><span class="dsheet scan" aria-hidden="true"><i></i><i></i><i></i><b></b></span><p>${fd.get('docs') ? 'Gemini lit tes docs et découpe le programme…' : 'Gemini prépare ton programme…'}</p></div>`); }
+      await createSubject(fd); S.sel = new Set(); }
+    if (f.id === 'docf') { const txt = fd.get('texte'), nom = fd.get('titre').trim() + '.md', blob = new Blob([txt], {type: 'text/markdown'});
+      let d = f.dataset.id && S.files.find(x => x.id === f.dataset.id);
+      if (d) Object.assign(d, {nom, blob, taille: blob.size}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now()}; S.files.push(d); }
+      await put('files', d); closeDlg(); route(); toast('Doc enregistré.'); }
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
     if (f.id === 'linkf') { const s = subj(f.dataset.id), u = safeUrl(fd.get('u')); if (!u) return toast('Le lien doit commencer par https://'); s.liens.push({titre: fd.get('t') || u, url: u}); await put('subjects', s); route(); }
     if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id); if (!x.fait && fd.get('fait') === 'on') S.justDone = x.id;
       Object.assign(x, {date: fd.get('date') || x.date, heure: fd.get('heure') || x.heure, fait: fd.get('fait') === 'on', notes: {appris: fd.get('appris'), compris: fd.get('compris'), flou: fd.get('flou')}});
       const u = safeUrl(fd.get('lu')); if (u) x.liens.push({titre: fd.get('lt') || u, url: u});
-      await put('sessions', x); closeDlg(); route(); toast('Séance enregistrée.'); }
+      await put('sessions', x); closeDlg(); const won = S.justDone === x.id; route(); if (won) burst(); toast(won ? 'Tour validé, bien joué.' : 'Séance enregistrée.'); }
   } catch (err) { toast(err.message); const g = $('#go'); if (g) { g.disabled = false; g.textContent = 'Ranger dans l\'agenda'; } }
 });
 document.addEventListener('change', async e => {
+  if (e.target.dataset && 'libupload' in e.target.dataset && e.target.files.length) return addLibFiles([...e.target.files]);
+  if (e.target.dataset && e.target.dataset.pick) { const sel = S.sel || (S.sel = new Set()), id = e.target.dataset.pick;
+    e.target.checked ? sel.add(id) : sel.delete(id); e.target.closest('.doc').classList.toggle('sel', e.target.checked);
+    const bar = $('.planbar'); bar.classList.toggle('on', sel.size > 0); bar.querySelector('b').textContent = sel.size;
+    bar.querySelector('span').lastChild.textContent = ` doc${sel.size > 1 ? 's' : ''} sélectionné${sel.size > 1 ? 's' : ''}`; bar.querySelector('button').disabled = !sel.size; return; }
   const up = e.target.dataset && e.target.dataset.upload;
   if (up) { for (const file of e.target.files) { const f = {id: uid(), subjectId: up, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file}; await put('files', f); S.files.push(f); } route(); toast('Fichier ajouté.'); }
   if (e.target.id === 'restore' && e.target.files[0]) {
@@ -463,6 +548,9 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
 });
 window.addEventListener('hashchange', route);
+['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { const d = e.target.closest && e.target.closest('#drop'); if (d) { e.preventDefault(); d.classList.add('over'); } }));
+document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d && !d.contains(e.relatedTarget)) d.classList.remove('over'); });
+document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (!d) return; e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) addLibFiles([...e.dataTransfer.files]); });
 
 (async () => {
   try { DB = await openDB(); [S.subjects, S.sessions, S.files] = await Promise.all([all('subjects'), all('sessions'), all('files')]); }

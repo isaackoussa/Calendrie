@@ -5,6 +5,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 ## Ce qu'elle fait
 - **Nouveau sujet** (cours, module, compétence) : tu indiques ton objectif, ton niveau, ta date limite, tes jours et ton heure d'étude. **Gemini** découpe le sujet en modules et en séances, puis les place dans le calendrier.
 - **Une révision chaque jour d'étude**, juste avant la séance. Elle reprend la séance de la veille, plus une notion plus ancienne en rotation.
+- **Docs** : une bibliothèque de cours (PDF, images, texte) où tu peux aussi écrire tes propres docs. Coche un ou plusieurs docs, puis « Faire mon planning d'étude » : Gemini les lit et chaque séance indique quel doc lire et quelle partie (chapitre, pages). Sans clé Gemini, les docs sont découpés en parties égales.
 - **Journal de séance** : ce que j'ai appris, ce que j'ai compris, ce qui reste flou, des liens.
 - **Liens et fichiers** (PDF, images, notes) par sujet.
 - **Assistant** par sujet : il connaît ton programme, ton journal et, si tu le demandes, tes fichiers. Boutons Quiz, Bilan et Prochaine séance.
