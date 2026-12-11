@@ -166,7 +166,14 @@ async function buildPlan(s, useAI) {
 /* ---------- rendu ---------- */
 const evLine = x => { const s = subj(x.subjectId) || {couleur: '#888', nom: '?'};
   return `<li class="${x.fait ? 'done' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}" style="--c:${esc(s.couleur)}"><span class="t">${esc(x.heure)}<small>${esc(x.duree)} min</small></span>
-  <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}</span></li>`; };
+  <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}${sessLinks(x)}</span></li>`; };
+// liens rapides d'une séance : explication Claude + doc à lire
+function sessLinks(x, mini = false) {
+  if (x.type !== 'etude') return '';
+  const d = x.docId && S.files.find(f => f.id === x.docId);
+  if (mini) return claudeLink(sessionClaude(x), '', 'mini');
+  return `<span class="slinks">${claudeLink(sessionClaude(x), d ? 'Expliquer cette partie' : 'Expliquer avec Claude', 'sm')}${d ? `<a class="rlink" href="#lire-${esc(d.id)}">Lire le doc</a>` : ''}</span>`;
+}
 const progress = id => { const st = studyOf(id); return st.length ? Math.round(100 * st.filter(x => x.fait).length / st.length) : 0; };
 
 const mainSubject = list => subj((list.find(x => !x.fait) || {}).subjectId) || S.subjects.find(z => studyOf(z.id).some(x => !x.fait)) || S.subjects[0];
@@ -228,7 +235,7 @@ function vWeek() {
   <div class="row"><button data-act="wk" data-d="-1" aria-label="Semaine précédente">←</button><button data-act="wk" data-d="0">Aujourd'hui</button><button data-act="wk" data-d="1" aria-label="Semaine suivante">→</button></div></div>
   <div class="week">${days.map(d => `<div class="col ${d === t ? 'today' : ''}"><h3>${esc(parseD(d).toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric'}))}</h3>
   ${S.sessions.filter(x => x.date === d).sort((a, b) => a.heure.localeCompare(b.heure)).map(x => { const s = subj(x.subjectId) || {};
-    return `<button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>`; }).join('')}</div>`).join('')}</div>`;
+    return `<div class="evw"><button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>${sessLinks(x, true)}</div>`; }).join('')}</div>`).join('')}</div>`;
 }
 
 function vSubjects() {
@@ -241,11 +248,11 @@ function vSubject(id) {
   const st = studyOf(id), files = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)];
   const journal = sessOf(id).filter(x => x.notes && (x.notes.appris || x.notes.compris || x.notes.flou)).reverse();
   return `<p><a href="#sujets">← Sujets</a></p><div class="spread"><div><h1><span class="dot" style="--c:${esc(s.couleur)};width:16px;height:16px"></span>${esc(s.nom)}</h1><p class="muted">${esc(s.objectif)} · niveau ${esc(s.niveau)} · ${esc(s.jours.map(j => JOURS[j]).join(', '))} à ${esc(s.heure)}</p></div>
-  <div class="row"><button data-act="resched" data-id="${esc(id)}">Réorganiser la suite</button><button data-act="regen" data-id="${esc(id)}">Regénérer le programme</button><button class="danger" data-act="delsubj" data-id="${esc(id)}">Supprimer</button></div></div>
+  <div class="row"><button class="go" data-act="editplan" data-id="${esc(id)}">Modifier le planning</button><button data-act="resched" data-id="${esc(id)}">Réorganiser la suite</button><button data-act="regen" data-id="${esc(id)}">Regénérer le programme</button><button class="danger" data-act="delsubj" data-id="${esc(id)}">Supprimer</button></div></div>
   <div class="bar" style="--c:${esc(s.couleur)};margin-top:18px"><i style="width:${progress(id)}%"></i></div><p class="small">${st.filter(x => x.fait).length} / ${st.length} séances faites · fin prévue le ${esc(st.length ? parseD(st[st.length - 1].date).toLocaleDateString('fr-FR') : '—')}</p>
   <div class="grid2" style="align-items:start;gap:24px">
   <section><h2>Programme</h2>${(s.modules || []).map((m, mi) => `<div class="mod"><h3>${esc(m.titre)}</h3>${m.objectifs ? `<div class="muted small">${esc(m.objectifs)}</div>` : ''}<ol>${st.filter(x => x.module === mi).map(x =>
-    `<li class="${x.fait ? 'ok' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}"><span class="tt">${esc(x.titre)}</span> <span class="muted small">· ${esc(parseD(x.date).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'}))}</span></li>`).join('')}</ol></div>`).join('')}</section>
+    `<li class="${x.fait ? 'ok' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}"><span class="tt">${esc(x.titre)}</span>${sessLinks(x, true)} <span class="muted small">· ${esc(parseD(x.date).toLocaleDateString('fr-FR', {day: 'numeric', month: 'short'}))}</span></li>`).join('')}</ol></div>`).join('')}</section>
   <section class="side"><h2 style="margin-top:0">Assistant</h2><div class="chat" id="chat">${(s.chat || []).map(m => `<div class="msg ${m.role}"><span class="who">${m.role === 'user' ? 'Toi' : 'Assistant'}</span>${md(m.text)}</div>`).join('') || '<p class="muted small">Il connaît ton programme et ce que tu as noté dans ton journal. Demande-lui une explication, un exemple ou un quiz.</p>'}</div>
     <div class="row" style="margin:10px 0"><button data-act="ask" data-id="${esc(id)}" data-q="Fais-moi un quiz de 5 questions sur ce que j'ai appris d'après mon journal. Pose une question à la fois et corrige-moi.">Quiz</button>
     <button data-act="ask" data-id="${esc(id)}" data-q="Résume ce que j'ai appris jusqu'ici et dis-moi ce qui semble encore flou.">Bilan</button>
@@ -353,7 +360,7 @@ function sessionClaude(x) {
   return claudeUrl(`${CLAUDE_ASK}\n\nMatière : ${s.nom}${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}.\nSéance : « ${x.titre} » — ${x.contenu}${d ? `\nDocument : ${baseName(d.nom)}` : ''}`,
     sessionExcerpt(x), x.notes && x.notes.flou ? `Ce qui reste flou pour moi : ${x.notes.flou}` : '');
 }
-const claudeLink = (url, label = 'Expliquer avec Claude') => `<a class="claude" href="${esc(url)}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l1.7 6.1 6.3-2.2-4.2 5.1 5.4 3.6-6.5.4.5 6.5-3.2-5.6-3.2 5.6.5-6.5-6.5-.4 5.4-3.6L3.9 6.4l6.4 2.2z"/></svg>${esc(label)}</a>`;
+const claudeLink = (url, label = 'Expliquer avec Claude', cls = '') => `<a class="claude ${cls}" href="${esc(url)}" target="_blank" rel="noopener"${label ? '' : ' title="Expliquer avec Claude" aria-label="Expliquer avec Claude"'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l1.7 6.1 6.3-2.2-4.2 5.1 5.4 3.6-6.5.4.5 6.5-3.2-5.6-3.2 5.6.5-6.5-6.5-.4 5.4-3.6L3.9 6.4l6.4 2.2z"/></svg>${esc(label)}</a>`;
 
 /* ---------- lecteur (comme Lumen) : phrases cliquables, voix, surlignage ---------- */
 const narrator = new window.Narrator();
@@ -598,6 +605,49 @@ async function createSubject(fd) {
   closeDlg(); location.hash = 'sujet-' + s.id; route(); toast(ai ? 'Programme créé par Gemini et placé dans ton calendrier.' : 'Planning créé.');
 }
 
+function editPlan(id) {
+  const s = subj(id), docs = libDocs(), left = studyOf(id).filter(x => !x.fait).length;
+  dlg(`<h2 style="margin-top:0">Modifier le planning</h2><form id="editf" data-id="${esc(id)}">
+  <label for="en">Nom</label><input id="en" name="nom" required value="${esc(s.nom)}">
+  <label for="eo">Objectif</label><input id="eo" name="objectif" value="${esc(s.objectif)}">
+  <div class="grid2"><div><label for="elv">Niveau</label><select id="elv" name="niveau">${['débutant', 'intermédiaire', 'avancé'].map(n => `<option ${n === s.niveau ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+  <div><label for="ec">Couleur</label><select id="ec" name="couleur">${COLORS.map((c, i) => `<option value="${c}" ${c === s.couleur ? 'selected' : ''}>${COLOR_NAMES[i]}</option>`).join('')}</select></div>
+  <div><label for="ed1">Reprendre à partir du</label><input id="ed1" type="date" name="debut" value="${esc(s.debut > today() ? s.debut : today())}" required></div><div><label for="ed2">Date limite</label><input id="ed2" type="date" name="fin" value="${esc(s.fin)}" required></div>
+  <div><label for="eh">Heure de la séance</label><input id="eh" type="time" name="heure" value="${esc(s.heure)}" required></div><div><label for="edu">Durée (min)</label><input id="edu" type="number" name="duree" value="${esc(s.duree)}" min="15" max="240" required></div>
+  <div><label for="erv">Révision chaque jour (min)</label><input id="erv" type="number" name="revision" value="${esc(s.revision)}" min="0" max="90"></div></div>
+  <label>Jours d'étude</label><div class="days">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="j" value="${d}" ${s.jours.includes(d) ? 'checked' : ''}>${JOURS[d]}</label>`).join('')}</div>
+  ${docs.length ? `<label>Docs du planning</label><div class="chips">${docs.map(d => `<label class="chip"><input type="checkbox" name="doc" value="${esc(d.id)}" ${(s.docIds || []).includes(d.id) ? 'checked' : ''}> ${esc(baseName(d.nom))}</label>`).join('')}</div>` : ''}
+  <p class="muted small" id="einfo">${left} séance${left > 1 ? 's' : ''} restante${left > 1 ? 's' : ''}. Les séances faites et ton journal sont gardés.</p>
+  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" name="refaire" style="width:auto"> Refaire le programme pour qu'il tienne pile jusqu'à la date limite${aiOn() ? ' (Gemini relit les docs)' : ''}</label>
+  <div class="row" style="margin-top:16px"><button class="pri" id="esave">Enregistrer</button><button type="button" data-act="close">Annuler</button></div></form>`);
+  const info = () => { const f = $('#editf'); if (!f) return; const fd = new FormData(f), jours = fd.getAll('j').map(Number);
+    const n = jours.length ? studyDays({jours, fin: fd.get('fin')}, fd.get('debut')).length : 0;
+    $('#einfo').textContent = !jours.length ? 'Choisis au moins un jour.' : fd.get('refaire') ? `Le programme sera refait en ${n} séance${n > 1 ? 's' : ''}.` : n >= left ? `${left} séance${left > 1 ? 's' : ''} à replacer sur ${n} jour${n > 1 ? 's' : ''} d'étude disponibles.` : `Attention : ${left} séances restantes mais seulement ${n} jours d'étude avant la date limite. Coche « Refaire le programme » ou recule la date.`; };
+  $('#editf').addEventListener('input', info); $('#editf').addEventListener('change', info); info();
+}
+async function saveEditPlan(f) {
+  const s = subj(f.dataset.id), fd = new FormData(f), jours = fd.getAll('j').map(Number);
+  if (!jours.length) return toast('Choisis au moins un jour.');
+  if (fd.get('fin') < fd.get('debut')) return toast('La date limite doit être après la reprise.');
+  const docIds = f.querySelector('[name=doc]') ? fd.getAll('doc') : (s.docIds || []);
+  const docsChanged = docIds.slice().sort().join() !== (s.docIds || []).slice().sort().join();
+  Object.assign(s, {nom: fd.get('nom').trim() || s.nom, objectif: fd.get('objectif').trim(), niveau: fd.get('niveau'), couleur: fd.get('couleur'), fin: fd.get('fin'),
+    heure: fd.get('heure'), duree: +fd.get('duree') || s.duree, revision: +fd.get('revision') || 0, jours, docIds});
+  const from = fd.get('debut') > today() ? fd.get('debut') : today();
+  if (s.debut > today() || fd.get('debut') < s.debut) s.debut = fd.get('debut');
+  let msg;
+  if (fd.get('refaire') === 'on' || docsChanged) {
+    $('#esave').disabled = true; $('#esave').textContent = aiOn() ? 'Gemini refait le programme…' : 'Je refais le programme…';
+    const keep = s.debut; s.debut = from; const ai = await buildPlan(s, aiOn()); s.debut = keep < from ? keep : from;
+    msg = `Programme refait${ai ? ' par Gemini' : ''} jusqu'au ${parseD(s.fin).toLocaleDateString('fr-FR')}.`;
+  } else {
+    await schedule(s, from);
+    const st = studyOf(s.id), last = st.length ? st[st.length - 1].date : from;
+    msg = last > s.fin ? `Planning modifié, mais la dernière séance tombe le ${parseD(last).toLocaleDateString('fr-FR')}, après ta date limite.` : 'Planning modifié.';
+  }
+  await put('subjects', s); closeDlg(); route(); toast(msg);
+}
+
 function sessDlg(id) {
   const x = S.sessions.find(y => y.id === id); if (!x) return; const s = subj(x.subjectId);
   const st = x.date.replace(/-/g, '') + 'T' + x.heure.replace(':', '') + '00', en = (() => { const d = parseD(x.date); d.setMinutes(toMin(x.heure) + x.duree); return ymd(d).replace(/-/g, '') + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; })();
@@ -657,6 +707,7 @@ async function act(a, el) {
     closeDlg(); route(); burst(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
   if (a === 'demo') return demo();
   if (a === 'wk') { S.weekOff = el.dataset.d === '0' ? 0 : S.weekOff + +el.dataset.d; return route(); }
+  if (a === 'editplan') return editPlan(id);
   if (a === 'resched') { await schedule(subj(id), today()); route(); return toast('Les séances restantes repartent d\'aujourd\'hui.'); }
   if (a === 'regen') { el.disabled = true; el.textContent = 'Génération…'; const s = subj(id); s.debut = today() > s.debut ? today() : s.debut; await buildPlan(s, true); route(); return toast('Programme regénéré (les séances faites sont gardées).'); }
   if (a === 'delsubj') { const s = subj(id); dlg(`<h2 style="margin-top:0">Supprimer « ${esc(s.nom)} » ?</h2><p>Séances, journal et fichiers de ce sujet seront effacés.</p><div class="row"><button class="pri danger" data-act="delsubj2" data-id="${esc(id)}">Supprimer</button><button data-act="close">Annuler</button></div>`); return; }
@@ -734,6 +785,7 @@ async function demo() {
 /* ---------- événements ---------- */
 document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]'); if (a) { e.preventDefault(); act(a.dataset.act, a).catch(err => toast(err.message)); return; }
+  if (e.target.closest('a[href]')) return;
   const se = e.target.closest('[data-sess]'); if (se) return sessDlg(se.dataset.sess);
   const sj = e.target.closest('[data-subj]'); if (sj) location.hash = 'sujet-' + sj.dataset.subj;
 });
@@ -747,6 +799,7 @@ document.addEventListener('submit', async e => {
       let d = f.dataset.id && S.files.find(x => x.id === f.dataset.id);
       if (d) Object.assign(d, {nom, blob, taille: blob.size, text: txt.trim(), kind: 'note'}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now(), text: txt.trim(), kind: 'note'}; S.files.push(d); }
       await put('files', d); closeDlg(); route(); toast('Doc enregistré.'); }
+    if (f.id === 'editf') await saveEditPlan(f);
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
     if (f.id === 'linkf') { const s = subj(f.dataset.id), u = safeUrl(fd.get('u')); if (!u) return toast('Le lien doit commencer par https://'); s.liens.push({titre: fd.get('t') || u, url: u}); await put('subjects', s); route(); }
     if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id); if (!x.fait && fd.get('fait') === 'on') S.justDone = x.id;

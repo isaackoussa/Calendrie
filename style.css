@@ -284,3 +284,11 @@ body:has(.player:not([hidden])) #toast{bottom:104px}
 @media(prefers-color-scheme:dark){.claude{color:#e88a63}.claude:hover{background:#e88a63;color:#15181d}}
 .doc-body h3 .claude{font:700 12px/1.2 Barlow,sans-serif;font-style:normal;margin-left:6px;padding:3px 9px 3px 7px;opacity:.75}
 .doc-body h3:hover .claude,.doc-body h3 .claude:focus-visible{opacity:1}
+.claude.sm{font-size:12.5px;padding:3px 9px 3px 7px;gap:5px}.claude.sm svg{width:13px;height:13px}
+.claude.mini{padding:4px;border-width:1.5px;gap:0;flex:none}.claude.mini svg{width:12px;height:12px}
+.slinks{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:8px}
+.rlink{font-weight:700;font-size:13px;text-decoration:underline;text-decoration-color:var(--grass);text-decoration-thickness:2px}
+.evw{display:flex;align-items:flex-start;gap:4px;margin-bottom:6px}.evw .ev{margin-bottom:0;flex:1;min-width:0}.evw .claude.mini{margin-top:6px}
+.mod li .claude.mini{margin-left:6px}
+.chips label.chip{display:inline-flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 8px;font-size:14px;font-weight:500;margin:0;cursor:pointer}
+.chips label.chip input{width:auto;margin:0}
