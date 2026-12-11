@@ -34,6 +34,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Lecteur** (`#lire-<id>`) : chaque phrase est cliquable, la phrase lue est surlignée et suivie à l'écran, barre de progression, reprise là où on s'était arrêté, formules affichées avec KaTeX.
 - **Voix** : Piper (voix naturelles gratuites calculées sur l'appareil, téléchargées une fois) ou voix du navigateur ; vitesse, choix de la voix, touches Espace / ← / →.
 - Le planning et l'assistant travaillent sur le texte extrait.
+- **Planning automatique** : chaque doc ajouté devient un sujet avec son planning (≈ 1 séance pour 6 000 caractères, 3 à 40 séances, lundi→vendredi, révision chaque jour). Désactivable dans Réglages.
 
 ## Clés Gemini (bascule automatique)
 

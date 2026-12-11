@@ -19,7 +19,7 @@ const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
 /* ---------- réglages ---------- */
-const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false},
+const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false, auto: true, autoH: '18:00', autoD: 60},
   (() => { try { return JSON.parse(localStorage.getItem('calendrie.set')) || {}; } catch { return {}; } })());
 const saveSet = () => { try { localStorage.setItem('calendrie.set', JSON.stringify(set)); } catch {} };
 
@@ -263,7 +263,7 @@ function vSubject(id) {
 function vDocs() {
   const docs = libDocs(), sel = S.sel || (S.sel = new Set());
   return `<div class="spread"><div><p class="kick">Ta bibliothèque</p><h1>Mes <em>docs</em></h1></div><button data-act="docedit">Écrire un doc</button></div>
-  <p class="lead">Dépose tes cours, polycopiés ou notes. Coche ceux que tu veux réviser : Gemini les lit et fait le planning d'étude à partir de leur contenu.</p>
+  <p class="lead">Dépose un cours, un polycopié ou tes notes : l'app le lit et crée aussitôt son planning d'étude. Tu peux aussi cocher plusieurs docs pour les regrouper dans un seul planning.</p>
   <label class="drop" id="drop"><input type="file" multiple hidden data-libupload accept=".pdf,.docx,.txt,.md,.csv,.html,.htm,.json,image/*,application/pdf,text/*">
   <span class="dsheet" aria-hidden="true"><i></i><i></i><i></i></span><b>Glisse tes fichiers ici</b><span class="muted small">ou touche pour choisir · PDF, Word, images, texte</span></label>
   ${docs.length ? `<ul class="docs">${docs.map(d => { const used = S.subjects.filter(z => (z.docIds || []).includes(d.id));
@@ -288,6 +288,24 @@ async function addLibFiles(list) {
   for (const file of list) { const f = {id: uid(), subjectId: null, lib: true, nom: file.name, type: file.type || 'application/octet-stream', taille: file.size, blob: file, cree: Date.now(), etat: 'lecture'}; await put('files', f); S.files.push(f); added.push(f); }
   route(); toast(list.length > 1 ? `${list.length} docs ajoutés, lecture en cours…` : 'Doc ajouté, lecture en cours…');
   for (const f of added) { await docText(f); if (/^(docs|lire-)/.test(location.hash.slice(1))) route(); }
+  if (set.auto !== false) await autoPlan(added.filter(f => f.text && f.text.trim()));
+}
+/* Planning automatique : chaque lot de docs ajoutés devient un sujet avec son programme.
+   ~1 séance pour 6 000 caractères (lecture + notes), entre 3 et 40 séances, du lundi au vendredi. */
+async function autoPlan(docs) {
+  if (!docs.length) return;
+  const chars = docs.reduce((n, d) => n + d.text.length, 0), n = Math.min(40, Math.max(3, Math.ceil(chars / 6000)));
+  const base = {jours: [1, 2, 3, 4, 5], fin: '2100-01-01'}, debut = ymd(new Date());
+  const days = studyDays({...base}, debut, n);
+  const s = {id: uid(), nom: docs.length > 1 ? `${baseName(docs[0].nom)} + ${docs.length - 1} doc${docs.length > 2 ? 's' : ''}` : baseName(docs[0].nom),
+    objectif: 'Maîtriser le contenu de ' + (docs.length > 1 ? 'ces documents' : 'ce document'), niveau: 'débutant', couleur: COLORS[S.subjects.length % COLORS.length],
+    debut, fin: days[days.length - 1], heure: set.autoH || '18:00', duree: +set.autoD || 60, revision: 15, jours: base.jours,
+    modules: [], liens: [], chat: [], cree: Date.now(), docIds: docs.map(d => d.id), auto: true};
+  S.subjects.push(s);
+  toast(aiOn() ? 'Gemini lit le doc et prépare ton planning d\'étude…' : 'Je prépare ton planning d\'étude…');
+  const ai = await buildPlan(s, aiOn());
+  location.hash = 'sujet-' + s.id; route();
+  toast(`Planning créé : ${n} séance${n > 1 ? 's' : ''} jusqu'au ${parseD(s.fin).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long'})}${ai ? ', programme fait par Gemini' : ''}. Tu peux le régénérer depuis le sujet.`);
 }
 /* ---------- lecture des docs (même chaîne que Lumen) ----------
    PDF → pdf.js (paragraphes recollés), Word → mammoth, texte/HTML → direct,
@@ -430,6 +448,10 @@ function vSettings() {
   <label for="key">Mes clés Gemini (facultatif)</label><textarea id="key" rows="3" autocomplete="off" spellcheck="false" placeholder="Une clé par ligne" style="font-family:ui-monospace,monospace;-webkit-text-security:disc">${esc(myKeys().join('\n'))}</textarea>
   <label for="model">Modèle</label><div class="row"><select id="model" style="flex:1"><option>${esc(set.model)}</option></select><button data-act="models">Lister les modèles</button></div>
   <div class="row" style="margin-top:14px"><button class="pri" data-act="savekey">Enregistrer</button><button data-act="testkey">Tester</button></div>
+  <h2>Planning automatique</h2>
+  <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" id="auto" ${set.auto !== false ? 'checked' : ''} style="width:auto"> Quand j'ajoute un doc, créer tout de suite son planning d'étude</label>
+  <div class="grid2"><div><label for="autoH">Heure des séances</label><input id="autoH" type="time" value="${esc(set.autoH || '18:00')}"></div><div><label for="autoD">Durée (min)</label><input id="autoD" type="number" min="15" max="240" value="${esc(set.autoD || 60)}"></div></div>
+  <p class="muted small">Du lundi au vendredi, environ une séance pour 6 000 caractères de cours, avec une révision chaque jour. Tu peux tout changer ensuite dans le sujet.</p>
   <h2>Rappels</h2>
   <label for="lead">Me prévenir avant chaque séance (minutes)</label><input id="lead" type="number" min="0" max="240" value="${esc(set.lead)}" style="max-width:140px">
   <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées' : 'Activer les notifications'}</button>
@@ -713,6 +735,9 @@ document.addEventListener('change', async e => {
     } catch (err) { toast('Fichier de sauvegarde invalide.'); }
   }
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
+  if (e.target.id === 'auto') { set.auto = e.target.checked; saveSet(); toast(set.auto ? 'Planning automatique activé.' : 'Planning automatique désactivé.'); }
+  if (e.target.id === 'autoH' && e.target.value) { set.autoH = e.target.value; saveSet(); }
+  if (e.target.id === 'autoD') { set.autoD = Math.min(240, Math.max(15, +e.target.value || 60)); saveSet(); }
 });
 window.addEventListener('hashchange', route);
 document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); });
