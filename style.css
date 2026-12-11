@@ -292,3 +292,4 @@ body:has(.player:not([hidden])) #toast{bottom:104px}
 .mod li .claude.mini{margin-left:6px}
 .chips label.chip{display:inline-flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 8px;font-size:14px;font-weight:500;margin:0;cursor:pointer}
 .chips label.chip input{width:auto;margin:0}
+.steps{padding-left:20px;margin:0 0 10px}.steps li{margin:4px 0}

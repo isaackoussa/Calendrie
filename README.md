@@ -37,6 +37,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Planning automatique** : chaque doc ajouté devient un sujet avec son planning (≈ 1 séance pour 6 000 caractères, 3 à 40 séances, lundi→vendredi, révision chaque jour). Désactivable dans Réglages.
 - **Liens Claude** : dans chaque séance (« Expliquer cette partie avec Claude »), à côté de chaque titre de partie dans le lecteur, et le bouton « Expliquer avec Claude » du lecteur (passage sélectionné ou passage en cours). Ils ouvrent claude.ai avec la demande et l’extrait déjà écrits.
 - **Modifier le planning** (dans chaque sujet) : nom, objectif, niveau, couleur, date de reprise, date limite, heure, durée, révision, jours, docs liés ; les séances restantes sont replacées, ou le programme est refait pour tenir jusqu’à la date limite. Les liens Claude et « Lire le doc » apparaissent aussi dans Aujourd’hui, les 7 prochains jours, le calendrier et le programme.
+- **Projet Claude par sujet** : on crée un projet sur claude.ai, on y met les docs (bouton de téléchargement) et les instructions (bouton copier), puis on colle son lien dans le sujet. Les liens « Expliquer » s’ouvrent alors dans ce projet ; la demande est aussi copiée dans le presse-papiers.
 
 ## Clés Gemini (bascule automatique)
 

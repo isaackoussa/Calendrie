@@ -270,6 +270,12 @@ function vSubject(id) {
     <button data-act="ask" data-id="${esc(id)}" data-q="Prépare-moi la prochaine séance : points clés et 2 ressources fiables.">Prochaine séance</button></div>
     <form id="askf" data-id="${esc(id)}"><textarea id="q" placeholder="Ta question…" rows="2"></textarea>
     <div class="spread" style="margin-top:8px"><label class="small" style="display:flex;gap:6px;margin:0"><input type="checkbox" id="withFiles" style="width:auto"> Joindre les fichiers du sujet</label><button class="pri">Envoyer</button></div></form>
+  <h2>Projet Claude</h2>${projOf(s) ? `<p class="small">Lié : les liens « Expliquer » s'ouvrent dans <a href="${esc(s.claudeUrl)}" target="_blank" rel="noopener">ce projet</a>, avec tes docs déjà dedans.</p>`
+    : `<ol class="steps small"><li>Sur Claude, crée un projet : <a href="https://claude.ai/projects" target="_blank" rel="noopener">claude.ai/projects</a> → « Créer un projet ».</li>
+    <li>Ajoute tes docs dans « Fichiers du projet » ${docsOf(s).length ? `<button class="link" data-act="projdocs" data-id="${esc(id)}">${docsOf(s).length > 1 ? `télécharger les ${docsOf(s).length} docs` : 'télécharger le doc'}</button>` : ''}.</li>
+    <li>Colle les instructions dans « Instructions du projet » <button class="link" data-act="projinstr" data-id="${esc(id)}">copier les instructions</button>.</li>
+    <li>Copie le lien du projet (barre d'adresse) et colle-le ici.</li></ol>`}
+  <div class="row"><input id="projurl" placeholder="https://claude.ai/project/…" value="${esc(s.claudeUrl || '')}" style="flex:1 1 200px"><button data-act="projsave" data-id="${esc(id)}">${projOf(s) ? 'Mettre à jour' : 'Lier'}</button></div>
   <h2>Liens</h2><ul class="list">${(s.liens || []).map((l, i) => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a><button class="link" data-act="dellink" data-id="${esc(id)}" data-i="${i}">retirer</button></li>`).join('')}</ul>
   <form id="linkf" data-id="${esc(id)}" class="row"><input name="t" placeholder="Titre" style="flex:1 1 140px"><input name="u" type="url" placeholder="https://…" required style="flex:2 1 200px"><button>Ajouter</button></form>
   <h2>Fichiers</h2><ul class="list">${files.map(f => `<li><a href="#" data-act="openfile" data-fid="${esc(f.id)}">${esc(f.nom)}</a><span class="muted small">${f.lib ? 'doc lié · ' : ''}${esc(Math.ceil(f.taille / 1024))} Ko</span>${f.lib ? '' : `<button class="link" data-act="delfile" data-fid="${esc(f.id)}">supprimer</button>`}</li>`).join('')}</ul>
@@ -349,7 +355,16 @@ function docText(f, {force = false} = {}) {
 }
 /* ---------- liens Claude : ouvrent claude.ai avec la demande d'explication déjà écrite ---------- */
 const CLAUDE_MAX = 7000; // longueur max du lien encodé (au-delà, l'extrait est raccourci)
-function claudeUrl(head, extrait = '', tail = '') {
+// Projet Claude lié à un sujet : les docs y sont déjà, donc le lien ouvre CE projet
+// avec une demande courte (le début du passage suffit à le retrouver).
+const projOf = s => s && /^https:\/\/claude\.ai\//.test(s.claudeUrl || '') ? s.claudeUrl : '';
+const subjOfDoc = id => S.subjects.find(z => (z.docIds || []).includes(id));
+function claudeUrl(head, extrait = '', tail = '', proj = '') {
+  if (proj) {
+    const x = String(extrait || '').replace(/\s+/g, ' ').trim(), cut = x.length > 500 ? x.slice(0, 500).replace(/\s+\S*$/, '') + ' […]' : x;
+    const q = head + (cut ? `\n\nC'est le passage de mes documents du projet qui commence par :\n« ${cut} »\nAppuie-toi sur les documents du projet.` : '\n\nAppuie-toi sur les documents du projet.') + (tail ? '\n\n' + tail : '');
+    return proj + (proj.includes('?') ? '&' : '?') + 'q=' + encodeURIComponent(q);
+  }
   const build = x => 'https://claude.ai/new?q=' + encodeURIComponent(head + (x ? `\n\nExtrait du cours :\n---\n${x}\n---` : '') + (tail ? '\n\n' + tail : ''));
   let x = String(extrait || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(), url = build(x);
   while (url.length > CLAUDE_MAX && x.length > 200) { x = x.slice(0, Math.floor(x.length * Math.min(.9, CLAUDE_MAX / url.length))).replace(/\s+\S*$/, '') + ' […]'; url = build(x); }
@@ -369,8 +384,15 @@ function sessionExcerpt(x) {
 function sessionClaude(x) {
   const s = subj(x.subjectId), d = x.docId && S.files.find(f => f.id === x.docId);
   return claudeUrl(`${CLAUDE_ASK}\n\nMatière : ${s.nom}${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}.\nSéance : « ${x.titre} » — ${x.contenu}${d ? `\nDocument : ${baseName(d.nom)}` : ''}`,
-    sessionExcerpt(x), x.notes && x.notes.flou ? `Ce qui reste flou pour moi : ${x.notes.flou}` : '');
+    sessionExcerpt(x), x.notes && x.notes.flou ? `Ce qui reste flou pour moi : ${x.notes.flou}` : '', projOf(s));
 }
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { const a = document.createElement('textarea'); a.value = t; document.body.append(a); a.select(); let ok = false; try { ok = document.execCommand('copy'); } catch {} a.remove(); return ok; } }
+// La demande est aussi copiée : si Claude ne la pré-remplit pas (dans un projet), il suffit de la coller.
+function copyAsk(url) { const q = new URL(url).searchParams.get('q'); if (q) copyText(q).then(ok => ok && toast('Demande copiée : si elle n\'apparaît pas dans Claude, colle-la.')); }
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a.claude'); if (a) copyAsk(a.href); }, true);
+const projInstructions = s => `Tu es mon tuteur pour « ${s.nom} »${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}. Les fichiers de ce projet sont mes cours.
+Quand je te demande d'expliquer une partie, retrouve-la dans les documents du projet et appuie-toi dessus : idée principale, notions clés définies simplement, exemple concret (chiffré si c'est du calcul), pièges fréquents, puis 3 questions courtes pour vérifier que j'ai compris. Indique le document et la page ou la section. Réponds en français. Écris les formules proprement (notation actuarielle conservée).
+Programme : ${studyOf(s.id).map(x => x.titre).join(' ; ')}`;
 const claudeLink = (url, label = 'Expliquer avec Claude', cls = '') => `<a class="claude ${cls}" href="${esc(url)}" target="_blank" rel="noopener"${label ? '' : ' title="Expliquer avec Claude" aria-label="Expliquer avec Claude"'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l1.7 6.1 6.3-2.2-4.2 5.1 5.4 3.6-6.5.4.5 6.5-3.2-5.6-3.2 5.6.5-6.5-6.5-.4 5.4-3.6L3.9 6.4l6.4 2.2z"/></svg>${esc(label)}</a>`;
 
 /* ---------- lecteur (comme Lumen) : phrases cliquables, voix, surlignage ---------- */
@@ -429,7 +451,7 @@ function buildReader(doc) {
   heads.forEach((h, i) => {
     const s0 = h.querySelector('.s'); if (!s0) return;
     const from = sents[+s0.dataset.i].start, nx = heads[i + 1] && heads[i + 1].querySelector('.s'), to = nx ? sents[+nx.dataset.i].start : doc.text.length;
-    h.insertAdjacentHTML('beforeend', ' ' + claudeLink(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${doc.title}\nPartie : ${h.textContent.trim()}`, doc.text.slice(from, to)), 'Expliquer'));
+    h.insertAdjacentHTML('beforeend', ' ' + claudeLink(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${doc.title}\nPartie : ${h.textContent.trim()}`, doc.text.slice(from, to), '', projOf(subjOfDoc(doc.id))), 'Expliquer'));
   });
   $('#docMeta').textContent = `${doc.kind}${doc.pages ? ` · ${doc.pages} page${doc.pages > 1 ? 's' : ''}` : ''} · ${doc.text.length.toLocaleString('fr-FR')} caractères · ~${fmtMinutes(doc.text.length)} d'écoute`;
   const pos = POS[doc.id] || 0;
@@ -733,7 +755,14 @@ async function act(a, el) {
   if (a === 'claudesel') { const d = R.doc; if (!d) return;
     let t = String(getSelection()).trim(), where = 'le passage sélectionné';
     if (!t) { const i = R.playing && R.playing.kind === 'doc' ? narrator.index : (POS[d.id] || 0); t = d.sents.slice(Math.max(0, i - 2), i + 18).map(x => x.text).join(' '); where = 'le passage où j\'en suis'; }
-    window.open(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${d.title} (${where})`, t), '_blank', 'noopener'); return; }
+    const u = claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${d.title} (${where})`, t, '', projOf(subjOfDoc(d.id))); copyAsk(u); window.open(u, '_blank', 'noopener'); return; }
+  if (a === 'projsave') { const s = subj(id), v = $('#projurl').value.trim();
+    if (v && !/^https:\/\/claude\.ai\/project\//.test(v)) return toast('Colle le lien d\'un projet Claude : il commence par https://claude.ai/project/');
+    s.claudeUrl = v; await put('subjects', s); route(); return toast(v ? 'Projet Claude lié : les liens « Expliquer » s\'ouvrent maintenant dedans.' : 'Projet Claude retiré.'); }
+  if (a === 'projinstr') { const s = subj(id); await copyText(projInstructions(s)); return toast('Instructions copiées : colle-les dans « Instructions du projet » sur Claude.'); }
+  if (a === 'projdocs') { const s = subj(id), docs = docsOf(s); if (!docs.length) return toast('Aucun doc lié à ce sujet.');
+    for (const [i, d] of docs.entries()) setTimeout(() => { const t = d.text; if (t && !/pdf/.test(d.type)) download(baseName(d.nom) + '.md', t, 'text/markdown'); else { const l = document.createElement('a'); l.href = URL.createObjectURL(d.blob); l.download = d.nom; document.body.append(l); l.click(); l.remove(); } }, i * 400);
+    return toast(`${docs.length} doc${docs.length > 1 ? 's' : ''} téléchargé${docs.length > 1 ? 's' : ''} : ajoute-les dans « Fichiers du projet » sur Claude.`); }
   if (a === 'voice') return voiceDlg();
   if (a === 'testvoice') { narrator.load([{text: 'Bonjour ! Je suis la voix qui va te lire tes cours. Est-ce que ce ton te convient ?'}], {title: 'Test de la voix', lang: 'fr'}); R.playing = {kind: 'test'}; return narrator.playFrom(0); }
   if (a === 'reocr') { const f = S.files.find(y => y.id === id); if (!aiOn()) return toast('Il faut Gemini pour transcrire.'); $('#docBody').innerHTML = '<p class="muted" id="readProg">Gemini transcrit le doc page par page…</p>'; await docText(f, {force: true}); return route(); }
