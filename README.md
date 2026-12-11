@@ -42,7 +42,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 
 ## Sonnerie de fin de chrono
 
-Quand le chrono arrive à zéro, l'app joue un son au choix (Réglages : sifflet d'arbitre, bips de montre, cloche du dernier tour ou aucun son), une deuxième fois 4 secondes plus tard si la séance n'est pas validée, avec une vibration sur Android. Les sons sont fabriqués par le navigateur (Web Audio), sans fichier. Sur iPhone, le son est débloqué au toucher de « Lancer le chrono » et ne joue pas en mode silencieux.
+Quand le chrono arrive à zéro, l'app joue un son au choix (Réglages : sifflet d'arbitre, bips de montre, cloche du dernier tour ou aucun son), une deuxième fois 4 secondes plus tard si la séance n'est pas validée, avec une vibration sur Android. Un curseur règle le volume (100 % = le plus fort possible sans grésiller, grâce à un compresseur et un écrêtage doux). Les sons sont fabriqués par le navigateur (Web Audio), sans fichier. Sur iPhone, le son est débloqué au toucher de « Lancer le chrono » et ne joue pas en mode silencieux.
 
 ## Décor
 

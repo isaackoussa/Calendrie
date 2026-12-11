@@ -720,7 +720,8 @@ function vSettings() {
   <h2>Sonnerie de fin de chrono</h2>
   <label for="sound">Son quand le temps est écoulé</label>
   <div class="row"><select id="sound" style="max-width:260px">${Object.entries(SOUNDS).map(([k, v]) => `<option value="${k}" ${(set.sound || 'sifflet') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><button data-act="trysound">Essayer</button></div>
-  <p class="muted small">La sonnerie joue deux fois si tu ne réagis pas, avec une vibration sur Android. Sur iPhone, coupe le mode silencieux pour l'entendre. Si l'écran est verrouillé, seule la notification te prévient.</p>
+  <label for="vol">Volume de la sonnerie : <b id="volv">${esc(set.vol ?? 100)} %</b></label><input id="vol" type="range" min="20" max="100" step="5" value="${esc(set.vol ?? 100)}" style="max-width:320px;width:100%">
+  <p class="muted small">La sonnerie joue deux fois si tu ne réagis pas, avec une vibration sur Android. Le son suit aussi le volume de ton téléphone : monte-le avec les boutons sur le côté. Sur un iPhone ancien, coupe le mode silencieux. Si l'écran est verrouillé, seule la notification te prévient.</p>
   <h2>Rappels</h2>
   <label for="lead">Me prévenir avant chaque séance (minutes)</label><input id="lead" type="number" min="0" max="240" value="${esc(set.lead)}" style="max-width:140px">
   <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées' : 'Activer les notifications'}</button>
@@ -792,6 +793,8 @@ const SOUNDS = {sifflet: 'Sifflet d\'arbitre', bips: 'Bips de montre', cloche: '
 let AC = null;
 function audio() {
   const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+  // iPhone (Safari 16.4+) : son en mode « lecture » : plus fort, et joue même en mode silencieux
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
   if (!AC) AC = new C(); if (AC.state === 'suspended') AC.resume().catch(() => {});
   return AC;
 }
@@ -799,20 +802,27 @@ function unlockAudio() { const a = audio(); if (!a) return; const b = a.createBu
 function env(a, g, t, att, hold, rel, vol) { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + att + hold); g.gain.exponentialRampToValueAtTime(0.0001, t + att + hold + rel); }
 function whistle(a, out, t, dur) {
   const o = a.createOscillator(), lfo = a.createOscillator(), lg = a.createGain(), g = a.createGain();
-  o.type = 'sine'; o.frequency.value = 2850; lfo.frequency.value = 32; lg.gain.value = 170;
-  lfo.connect(lg).connect(o.frequency); o.connect(g).connect(out); env(a, g, t, .02, dur, .06, .5);
+  o.type = 'triangle'; o.frequency.value = 3000; lfo.frequency.value = 32; lg.gain.value = 190;
+  lfo.connect(lg).connect(o.frequency); o.connect(g).connect(out); env(a, g, t, .02, dur, .06, 1);
   o.start(t); lfo.start(t); o.stop(t + dur + .12); lfo.stop(t + dur + .12);
 }
-function beep(a, out, t) { const o = a.createOscillator(), g = a.createGain(); o.type = 'square'; o.frequency.value = 1046; o.connect(g).connect(out); env(a, g, t, .005, .1, .03, .22); o.start(t); o.stop(t + .16); }
+function beep(a, out, t) { const o = a.createOscillator(), g = a.createGain(); o.type = 'square'; o.frequency.value = 2093; o.connect(g).connect(out); env(a, g, t, .005, .1, .03, .7); o.start(t); o.stop(t + .16); }
 function ding(a, out, t) {
-  [[1, .5], [2.76, .25], [5.4, .12], [8.93, .06]].forEach(([k, v]) => { const o = a.createOscillator(), g = a.createGain();
-    o.type = 'sine'; o.frequency.value = 880 * k; o.connect(g).connect(out); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + .005);
+  [[1, 1], [2.76, .55], [5.4, .3], [8.93, .15]].forEach(([k, v]) => { const o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.value = 1320 * k; o.connect(g).connect(out); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + .005);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2 / Math.sqrt(k)); o.start(t); o.stop(t + 2.3); });
 }
 // joue la sonnerie choisie ; renvoie sa durée en secondes
 function ring(kind = set.sound || 'sifflet') {
   if (kind === 'aucun') return 0; const a = audio(); if (!a) return 0;
-  const out = a.createGain(); out.gain.value = .9; out.connect(a.destination); let t = a.currentTime + .05;
+  // gain fort puis compresseur-limiteur : le plus fort possible sans grésiller
+  const vol = (set.vol ?? 100) / 100, out = a.createGain(), comp = a.createDynamicsCompressor(), master = a.createGain();
+  out.gain.value = 3.2; comp.threshold.value = -12; comp.knee.value = 0; comp.ratio.value = 20; comp.attack.value = .002; comp.release.value = .1;
+  master.gain.value = 1.9; const pre = a.createGain(), clip = a.createWaveShaper(), curve = new Float32Array(2049);
+  for (let i = 0; i < curve.length; i++) { const x = i / 1024 - 1; curve[i] = .98 * Math.tanh(2.4 * x) / Math.tanh(2.4); } // écrêtage doux : fort mais sans grésiller
+  pre.gain.value = .55; clip.curve = curve; clip.oversample = '4x';
+  const fin = a.createGain(); fin.gain.value = vol;
+  out.connect(comp).connect(master).connect(pre).connect(clip).connect(fin).connect(a.destination); let t = a.currentTime + .05;
   if (kind === 'bips') { for (let r = 0; r < 3; r++) { for (let i = 0; i < 4; i++) beep(a, out, t + i * .18); t += 1.1; } return 3.3; }
   if (kind === 'cloche') { for (let i = 0; i < 3; i++) ding(a, out, t + i * .45); return 3.2; }
   whistle(a, out, t, .22); whistle(a, out, t + .4, .22); whistle(a, out, t + .8, 1.1); return 2.1;
@@ -967,7 +977,7 @@ async function act(a, el) {
   if (a === 'docdel2') { await del('files', id); S.files = S.files.filter(f => f.id !== id); if (S.sel) S.sel.delete(id);
     for (const z of S.subjects.filter(z => (z.docIds || []).includes(id))) { z.docIds = z.docIds.filter(x => x !== id); await put('subjects', z); } closeDlg(); return route(); }
   if (a === 'chrono') { unlockAudio(); return chrono(id); }
-  if (a === 'trysound') { unlockAudio(); set.sound = $('#sound').value; saveSet(); if (set.sound === 'aucun') return toast('Aucun son choisi.'); ring(); return; }
+  if (a === 'trysound') { unlockAudio(); set.sound = $('#sound').value; set.vol = +$('#vol').value; saveSet(); if (set.sound === 'aucun') return toast('Aucun son choisi.'); ring(); return; }
   if (a === 'opensess') return sessDlg(id);
   if (a === 'chpause' && CH) { CH.run = !CH.run; CH.last = Date.now(); el.textContent = CH.run ? 'Pause' : 'Reprendre'; return; }
   if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
@@ -1110,13 +1120,14 @@ document.addEventListener('change', async e => {
     } catch (err) { toast('Fichier de sauvegarde invalide.'); }
   }
   if (e.target.id === 'sound') { set.sound = e.target.value; saveSet(); }
+  if (e.target.id === 'vol') { set.vol = +e.target.value; saveSet(); unlockAudio(); ring(); }
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
   if (e.target.id === 'auto') { set.auto = e.target.checked; saveSet(); toast(set.auto ? 'Planning automatique activé.' : 'Planning automatique désactivé.'); }
   if (e.target.id === 'autoH' && e.target.value) { set.autoH = e.target.value; saveSet(); }
   if (e.target.id === 'autoD') { set.autoD = Math.min(240, Math.max(15, +e.target.value || 60)); saveSet(); }
 });
 window.addEventListener('hashchange', route);
-document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); });
+document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); if (e.target.id === 'vol') $('#volv').textContent = e.target.value + ' %'; });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'engineSel') { narrator.set({engine: t.value}); voiceDlg(); }
