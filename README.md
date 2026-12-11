@@ -40,6 +40,14 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Projet Claude par sujet** : on crée un projet sur claude.ai, on y met les docs (bouton de téléchargement) et les instructions (bouton copier), puis on colle son lien dans le sujet. Les liens « Expliquer » s’ouvrent alors dans ce projet ; la demande est aussi copiée dans le presse-papiers.
 - **Projet Claude par défaut** : variable Netlify `CLAUDE_PROJECT_URL` (ou Réglages). Les liens de projet Claude Code (`claude.ai/code/project/…`) sont acceptés.
 
+## La partie exacte à apprendre
+
+Chaque doc est découpé sur ses vrais titres (Chapitre, Partie, 1.2…) au plus près d'une taille égale par séance. Chaque séance indique donc où commencer et où s'arrêter, par exemple « Du début jusqu'à « Chapitre 2 » (non inclus) · p. 1–2 ».
+
+- « Lire cette partie » ouvre le doc sur ce passage : le reste est grisé.
+- « Écouter cette partie » lit à voix haute ce passage seulement.
+- Les anciens plannings « partie 1/11 » sont convertis automatiquement au chargement.
+
 ## Clés Gemini (bascule automatique)
 
 - Edge Function Netlify `netlify/edge-functions/gemini.js` (`/api/gemini`, réponse en continu, donc pas de coupure à 10 s sur les gros cours) : lit `GEMINI_API_KEYS` (plusieurs clés séparées par des virgules), passe à la clé suivante sur 429/403/5xx, met de côté une clé épuisée (1 min, ou 1 h si limite du jour), puis essaie un modèle plus léger si toutes le sont.
