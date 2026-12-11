@@ -276,3 +276,11 @@ textarea.big{min-height:44vh;font-size:16px;line-height:1.6}
 @media(prefers-reduced-motion:reduce){.player,#readBtn.on svg,.extracting{animation:none}}
 body:has(.player:not([hidden])) #toast{bottom:104px}
 @media(max-width:600px){body:has(.player:not([hidden])) #toast{bottom:200px}}
+
+/* liens Claude */
+.claude{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:14px;color:#c2552d;text-decoration:none;padding:5px 11px 5px 9px;border-radius:999px;border:1.5px solid currentColor;line-height:1.2;vertical-align:middle;transition:background .2s,color .2s}
+.claude svg{width:15px;height:15px;fill:currentColor;transition:transform .4s cubic-bezier(.2,.8,.2,1)}
+.claude:hover{background:#c2552d;color:#fff}.claude:hover svg{transform:rotate(72deg)}
+@media(prefers-color-scheme:dark){.claude{color:#e88a63}.claude:hover{background:#e88a63;color:#15181d}}
+.doc-body h3 .claude{font:700 12px/1.2 Barlow,sans-serif;font-style:normal;margin-left:6px;padding:3px 9px 3px 7px;opacity:.75}
+.doc-body h3:hover .claude,.doc-body h3 .claude:focus-visible{opacity:1}

@@ -329,6 +329,32 @@ function docText(f, {force = false} = {}) {
   })();
   extracting.set(f.id, p); return p;
 }
+/* ---------- liens Claude : ouvrent claude.ai avec la demande d'explication déjà écrite ---------- */
+const CLAUDE_MAX = 7000; // longueur max du lien encodé (au-delà, l'extrait est raccourci)
+function claudeUrl(head, extrait = '', tail = '') {
+  const build = x => 'https://claude.ai/new?q=' + encodeURIComponent(head + (x ? `\n\nExtrait du cours :\n---\n${x}\n---` : '') + (tail ? '\n\n' + tail : ''));
+  let x = String(extrait || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(), url = build(x);
+  while (url.length > CLAUDE_MAX && x.length > 200) { x = x.slice(0, Math.floor(x.length * Math.min(.9, CLAUDE_MAX / url.length))).replace(/\s+\S*$/, '') + ' […]'; url = build(x); }
+  return url;
+}
+const CLAUDE_ASK = "Explique-moi clairement cette partie de mon cours, en français, comme un bon professeur : l'idée principale, les notions clés définies simplement, un exemple concret (chiffré si c'est du calcul), les pièges fréquents, puis 3 questions courtes pour vérifier que j'ai compris.";
+// Partie du doc qui revient à une séance : le doc est découpé en parts égales entre les séances qui l'étudient.
+function sessionExcerpt(x) {
+  const d = x.docId && S.files.find(f => f.id === x.docId); if (!d || !d.text) return '';
+  const same = S.sessions.filter(y => y.type === 'etude' && y.subjectId === x.subjectId && y.docId === x.docId).sort((a, b) => a.ordre - b.ordre);
+  const k = Math.max(0, same.findIndex(y => y.id === x.id)), m = Math.max(1, same.length), L = d.text.length;
+  let a = Math.floor(L * k / m), b = Math.floor(L * (k + 1) / m);
+  const pa = d.text.lastIndexOf('\n\n', a); if (k > 0 && pa > 0) a = pa + 2; else if (k === 0) a = 0;
+  const nb = d.text.indexOf('\n\n', b); b = k === m - 1 || nb < 0 ? L : nb;
+  return d.text.slice(a, b);
+}
+function sessionClaude(x) {
+  const s = subj(x.subjectId), d = x.docId && S.files.find(f => f.id === x.docId);
+  return claudeUrl(`${CLAUDE_ASK}\n\nMatière : ${s.nom}${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}.\nSéance : « ${x.titre} » — ${x.contenu}${d ? `\nDocument : ${baseName(d.nom)}` : ''}`,
+    sessionExcerpt(x), x.notes && x.notes.flou ? `Ce qui reste flou pour moi : ${x.notes.flou}` : '');
+}
+const claudeLink = (url, label = 'Expliquer avec Claude') => `<a class="claude" href="${esc(url)}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l1.7 6.1 6.3-2.2-4.2 5.1 5.4 3.6-6.5.4.5 6.5-3.2-5.6-3.2 5.6.5-6.5-6.5-.4 5.4-3.6L3.9 6.4l6.4 2.2z"/></svg>${esc(label)}</a>`;
+
 /* ---------- lecteur (comme Lumen) : phrases cliquables, voix, surlignage ---------- */
 const narrator = new window.Narrator();
 const {sentences, detectLang, rankVoices} = window.NarratorUtil;
@@ -345,7 +371,7 @@ function vReader(id) {
   <p class="kick">Lecture${used.length ? ` · ${used.map(z => esc(z.nom)).join(', ')}` : ''}</p><h1 class="rtitle">${esc(baseName(d.nom))}</h1>
   <p class="muted small" id="docMeta"></p>
   <div class="row rbar"><button class="go" id="readBtn" data-act="read"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Écouter</span></button>
-  <button data-act="voice">Voix et vitesse</button><button data-act="openfile" data-raw="1" data-fid="${esc(d.id)}">Fichier original</button>
+  <button data-act="voice">Voix et vitesse</button><button data-act="claudesel">Expliquer avec Claude</button><button data-act="openfile" data-raw="1" data-fid="${esc(d.id)}">Fichier original</button>
   ${/pdf|image/.test(d.type) ? `<button class="link" data-act="reocr" data-id="${esc(d.id)}" title="Pour les formules ou un PDF mal lu">Relire avec Gemini (formules)</button>` : ''}</div>
   <div class="progress-line"><div id="docProgress"></div></div>
   <article class="doc-body" id="docBody" tabindex="0"><p class="muted" id="readProg">Lecture du doc…</p></article></div>`;
@@ -380,6 +406,13 @@ function buildReader(doc) {
   }
   body.append(frag);
   R.doc = {...doc, lang, sents};
+  // chaque titre de partie reçoit son lien Claude (texte jusqu'au titre suivant)
+  const heads = [...body.querySelectorAll('h3')];
+  heads.forEach((h, i) => {
+    const s0 = h.querySelector('.s'); if (!s0) return;
+    const from = sents[+s0.dataset.i].start, nx = heads[i + 1] && heads[i + 1].querySelector('.s'), to = nx ? sents[+nx.dataset.i].start : doc.text.length;
+    h.insertAdjacentHTML('beforeend', ' ' + claudeLink(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${doc.title}\nPartie : ${h.textContent.trim()}`, doc.text.slice(from, to)), 'Expliquer'));
+  });
   $('#docMeta').textContent = `${doc.kind}${doc.pages ? ` · ${doc.pages} page${doc.pages > 1 ? 's' : ''}` : ''} · ${doc.text.length.toLocaleString('fr-FR')} caractères · ~${fmtMinutes(doc.text.length)} d'écoute`;
   const pos = POS[doc.id] || 0;
   if (R.playing && R.playing.kind === 'doc' && R.playing.id === doc.id) markCurrent(narrator.index, false); else markCurrent(pos, false);
@@ -570,7 +603,7 @@ function sessDlg(id) {
   const st = x.date.replace(/-/g, '') + 'T' + x.heure.replace(':', '') + '00', en = (() => { const d = parseD(x.date); d.setMinutes(toMin(x.heure) + x.duree); return ymd(d).replace(/-/g, '') + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; })();
   const gcal = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(s.nom + ' — ' + x.titre)}&dates=${st}/${en}&details=${encodeURIComponent(x.contenu)}`;
   dlg(`<span class="dot" style="--c:${esc(s.couleur)}"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}
-  <h2 style="margin-top:6px">${esc(x.titre)}</h2><p>${esc(x.contenu)}</p>
+  <h2 style="margin-top:6px">${esc(x.titre)}</h2><p>${esc(x.contenu)}</p>${x.type === 'etude' ? `<p>${claudeLink(sessionClaude(x), x.docId ? 'Expliquer cette partie avec Claude' : 'Expliquer avec Claude')}</p>` : ''}
   <form id="sessf" data-id="${esc(id)}"><div class="grid2"><div><label for="sd">Date</label><input id="sd" type="date" name="date" value="${esc(x.date)}"></div><div><label for="sh">Heure</label><input id="sh" type="time" name="heure" value="${esc(x.heure)}"></div></div>
   <label style="display:flex;gap:8px;font-weight:600;font-size:16px;margin-top:16px"><input type="checkbox" name="fait" ${x.fait ? 'checked' : ''} style="width:22px;height:22px"> Séance faite</label>
   <label for="na">Ce que j'ai appris</label><textarea id="na" name="appris">${esc(x.notes.appris)}</textarea>
@@ -634,6 +667,10 @@ async function act(a, el) {
   if (a === 'dellink') { const s = subj(id); s.liens.splice(+el.dataset.i, 1); await put('subjects', s); return route(); }
   if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && !el.dataset.raw) { closeDlg(); location.hash = 'lire-' + f.id; return; } window.open(URL.createObjectURL(f.blob), '_blank'); return; }
   if (a === 'read') return readBtn();
+  if (a === 'claudesel') { const d = R.doc; if (!d) return;
+    let t = String(getSelection()).trim(), where = 'le passage sélectionné';
+    if (!t) { const i = R.playing && R.playing.kind === 'doc' ? narrator.index : (POS[d.id] || 0); t = d.sents.slice(Math.max(0, i - 2), i + 18).map(x => x.text).join(' '); where = 'le passage où j\'en suis'; }
+    window.open(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${d.title} (${where})`, t), '_blank', 'noopener'); return; }
   if (a === 'voice') return voiceDlg();
   if (a === 'testvoice') { narrator.load([{text: 'Bonjour ! Je suis la voix qui va te lire tes cours. Est-ce que ce ton te convient ?'}], {title: 'Test de la voix', lang: 'fr'}); R.playing = {kind: 'test'}; return narrator.playFrom(0); }
   if (a === 'reocr') { const f = S.files.find(y => y.id === id); if (!aiOn()) return toast('Il faut Gemini pour transcrire.'); $('#docBody').innerHTML = '<p class="muted" id="readProg">Gemini transcrit le doc page par page…</p>'; await docText(f, {force: true}); return route(); }

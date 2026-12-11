@@ -35,6 +35,7 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Voix** : Piper (voix naturelles gratuites calculées sur l'appareil, téléchargées une fois) ou voix du navigateur ; vitesse, choix de la voix, touches Espace / ← / →.
 - Le planning et l'assistant travaillent sur le texte extrait.
 - **Planning automatique** : chaque doc ajouté devient un sujet avec son planning (≈ 1 séance pour 6 000 caractères, 3 à 40 séances, lundi→vendredi, révision chaque jour). Désactivable dans Réglages.
+- **Liens Claude** : dans chaque séance (« Expliquer cette partie avec Claude »), à côté de chaque titre de partie dans le lecteur, et le bouton « Expliquer avec Claude » du lecteur (passage sélectionné ou passage en cours). Ils ouvrent claude.ai avec la demande et l’extrait déjà écrits.
 
 ## Clés Gemini (bascule automatique)
 
