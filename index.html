@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendrie</title>
+<meta name="description" content="Planning d'étude avec assistant IA : programme généré par Gemini, journal de séance, liens, fichiers, révisions quotidiennes et rappels.">
+<meta name="theme-color" content="#2a3bd1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#aujourdhui"><img src="icons/icon.svg" alt="" width="28" height="28">Calendrie</a>
+  <nav class="tabs" id="tabs">
+    <a href="#aujourdhui" data-v="aujourdhui">Aujourd'hui</a>
+    <a href="#calendrier" data-v="calendrier">Calendrier</a>
+    <a href="#sujets" data-v="sujets">Sujets</a>
+    <a href="#reglages" data-v="reglages">Réglages</a>
+  </nav>
+</header>
+<main id="view" class="band"><p>Chargement…</p></main>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
