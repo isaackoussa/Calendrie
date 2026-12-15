@@ -293,3 +293,6 @@ body:has(.player:not([hidden])) #toast{bottom:104px}
 .chips label.chip{display:inline-flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 8px;font-size:14px;font-weight:500;margin:0;cursor:pointer}
 .chips label.chip input{width:auto;margin:0}
 .steps{padding-left:20px;margin:0 0 10px}.steps li{margin:4px 0}
+/* compte */
+.acc{padding:16px 18px;border:2px solid var(--line);border-radius:14px;margin-bottom:8px}.acc p:first-child{margin-top:0}
+.acc.on{border-color:var(--grass)}
