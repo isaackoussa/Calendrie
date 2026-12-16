@@ -48,6 +48,22 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - Fonction Netlify `netlify/functions/compte.mjs` (`/api/compte/…`), stockage Netlify Blobs (store `calendrie-comptes`), rien à configurer. Mots de passe hachés avec scrypt, blocage 15 min après 8 essais ratés.
 - Non synchronisés : clés Gemini, réglages de l'appareil, voix. Pas de récupération de mot de passe par e-mail pour l'instant. Fichiers de plus de 100 Mo : gardés seulement sur l'appareil.
 
+## Sonnerie de fin de chrono
+
+Quand le chrono arrive à zéro, l'app joue un son au choix (Réglages : sifflet d'arbitre, bips de montre, cloche du dernier tour ou aucun son), une deuxième fois 4 secondes plus tard si la séance n'est pas validée, avec une vibration sur Android. Un curseur règle le volume (100 % = le plus fort possible sans grésiller, grâce à un compresseur et un écrêtage doux). Les sons sont fabriqués par le navigateur (Web Audio), sans fichier. Sur iPhone, le son est débloqué au toucher de « Lancer le chrono » et ne joue pas en mode silencieux.
+
+## Décor
+
+Une grande piste d'athlétisme vue du ciel est dessinée en fond de toute l'app, avec un coureur qui en fait le tour (`bg.js`). Elle se couche sur ordinateur et se met debout sur téléphone. Le coureur s'arrête si l'appareil demande moins d'animations.
+
+## La partie exacte à apprendre
+
+Chaque doc est découpé sur ses vrais titres (Chapitre, Partie, 1.2…) au plus près d'une taille égale par séance. Chaque séance indique donc où commencer et où s'arrêter, par exemple « Du début jusqu'à « Chapitre 2 » (non inclus) · p. 1–2 ».
+
+- « Lire cette partie » ouvre le doc sur ce passage : le reste est grisé.
+- « Écouter cette partie » lit à voix haute ce passage seulement.
+- Les anciens plannings « partie 1/11 » sont convertis automatiquement au chargement.
+
 ## Clés Gemini (bascule automatique)
 
 - Edge Function Netlify `netlify/edge-functions/gemini.js` (`/api/gemini`, réponse en continu, donc pas de coupure à 10 s sur les gros cours) : lit `GEMINI_API_KEYS` (plusieurs clés séparées par des virgules), passe à la clé suivante sur 429/403/5xx, met de côté une clé épuisée (1 min, ou 1 h si limite du jour), puis essaie un modèle plus léger si toutes le sont.

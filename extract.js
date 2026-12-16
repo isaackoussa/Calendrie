@@ -128,9 +128,20 @@
         }
         pages.push(reflow(s));
       }
-      const joined = pages.filter(Boolean).join("\n\n");
+      // Texte des pages bout à bout + position de début de chaque page (pour dire « p. 3–9 »).
+      const joinPages = (list) => {
+        let text = "";
+        const pageStarts = [];
+        list.forEach((p) => {
+          if (p && text) text += "\n\n";
+          pageStarts.push(text.length);
+          if (p) text += p;
+        });
+        return { text, pageStarts };
+      };
+      const joined = joinPages(pages);
       const forceOcr = opts.forceOcr && ocr;
-      if (!forceOcr && joined.replace(/\s/g, "").length >= 40 * pdf.numPages) return { title, kind: "pdf", pages: pdf.numPages, text: joined };
+      if (!forceOcr && joined.text.replace(/\s/g, "").length >= 40 * pdf.numPages) return { title, kind: "pdf", pages: pdf.numPages, ...joined };
 
       // PDF scanné : chaque page est photographiée puis lue par l'IA.
       if (!ocr) throw new Error("Ce PDF est scanné : l'IA est nécessaire pour le lire.");
@@ -150,7 +161,7 @@
         progress(`Lecture par l'IA : page ${++done}/${pdf.numPages}…`);
         return reflow(txt);
       });
-      return { title, kind: forceOcr ? "pdf (formules)" : "pdf (scanné)", pages: pdf.numPages, text: texts.filter(Boolean).join("\n\n") };
+      return { title, kind: forceOcr ? "pdf (formules)" : "pdf (scanné)", pages: pdf.numPages, ...joinPages(texts) };
     }
 
     if (e === ".docx") {

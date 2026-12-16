@@ -19,7 +19,7 @@ const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
 
 /* ---------- réglages ---------- */
-const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false, auto: true, autoH: '18:00', autoD: 60},
+const set = Object.assign({key: '', model: 'gemini-flash-latest', lead: 15, notif: false, auto: true, autoH: '18:00', autoD: 60, sound: 'sifflet'},
   (() => { try { return JSON.parse(localStorage.getItem('calendrie.set')) || {}; } catch { return {}; } })());
 const saveSet = () => { try { localStorage.setItem('calendrie.set', JSON.stringify(set)); } catch {} };
 
@@ -124,23 +124,126 @@ async function schedule(s, from) {
 }
 const libDocs = () => S.files.filter(f => f.lib).sort((a, b) => (b.cree || 0) - (a.cree || 0));
 const docsOf = s => (s.docIds || []).map(id => S.files.find(f => f.id === id)).filter(Boolean);
-const fixMoji = t => { t = String(t ?? ''); if (!/[ÃÂ][\u0080-\u00BF]/.test(t)) return t; try { return decodeURIComponent(escape(t)); } catch { return t; } };
+const CP1252 = {'€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87, 'ˆ': 0x88, '‰': 0x89, 'Š': 0x8A, '‹': 0x8B, 'Œ': 0x8C, 'Ž': 0x8E,
+  '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98, '™': 0x99, 'š': 0x9A, '›': 0x9B, 'œ': 0x9C, 'ž': 0x9E, 'Ÿ': 0x9F};
+const CONT = '[\\u0080-\\u00BF\\u0152\\u0153\\u0160\\u0161\\u0178\\u017D\\u017E\\u0192\\u02C6\\u02DC\\u2013\\u2014\\u2018-\\u201A\\u201C-\\u201E\\u2020-\\u2022\\u2026\\u2030\\u2039\\u203A\\u20AC\\u2122]';
+const MOJI = new RegExp(`[\\u00C2-\\u00DF]${CONT}|[\\u00E0-\\u00EF]${CONT}{2}|[\\u00F0-\\u00F4]${CONT}{3}`, 'g');
+// « BÃ¢le » → « Bâle » : texte UTF-8 lu par erreur comme Windows-1252
+const fixMoji = t => String(t ?? '').replace(MOJI, m => { try { return new TextDecoder('utf-8', {fatal: true}).decode(Uint8Array.from([...m].map(c => CP1252[c] ?? c.charCodeAt(0)))); } catch { return m; } });
 const baseName = n => String(n).replace(/\.[a-z0-9]{1,5}$/i, '');
 const docKind = t => /pdf/.test(t) ? 'PDF' : /word|officedocument/.test(t) ? 'Word' : /^image\//.test(t) ? 'Image' : /^text\//.test(t) ? 'Texte' : 'Fichier';
+/* ---------- parties exactes d'un doc ----------
+   Le doc est découpé sur ses vrais titres (Chapitre, Partie, 1.2…), au plus près d'une taille égale par séance.
+   Chaque séance garde sa plage de texte (range) : « du début jusqu'à « Chapitre 2 » · p. 1–8 ». */
+const HEAD_STRONG = /^(chapitre|chap\.|partie|section|titre|module|le[çc]on|s[ée]quence|annexe|introduction|conclusion|th[èe]me|exercices?)\b/i;
+const HEAD_NUM = /^((\d{1,2}(\.\d{1,2}){0,3})|[IVXLC]{1,6}|[A-H])\s*[.)\-–:]?\s+\S/;
+const short = (t, n = 60) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
+function outline(text) {
+  const paras = [], re = /\S[\s\S]*?(?=\n\s*\n|$)/g; let m;
+  while ((m = re.exec(text))) paras.push({start: m.index, t: m[0].trim()});
+  const seen = {}; paras.forEach(p => { if (p.t.length < 90) seen[p.t] = (seen[p.t] || 0) + 1; });
+  const heads = [];
+  for (const p of paras) {
+    const t = p.t;
+    if (t.length > 110 || t.includes('\n') || /^[\d\s./-]+$/.test(t) || seen[t] > 2) continue; // numéros de page, en-têtes répétés
+    const strong = HEAD_STRONG.test(t) || (HEAD_NUM.test(t) && t.length < 90 && !/[.;,]$/.test(t));
+    const weak = t.length < 90 && !/[.!?,;:]$/.test(t) && t.split(/\s+/).length < 12;
+    if (strong || weak) heads.push({start: p.start, title: t, strong});
+  }
+  return {paras: paras.map(p => p.start), heads};
+}
+const pageOf = (d, off) => { const ps = d.pageStarts; if (!ps || !ps.length) return 0; let lo = 0, hi = ps.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ps[mid] <= off) lo = mid; else hi = mid - 1; } return lo + 1; };
+// Libellés d'une plage [a, b[ du doc
+function rangeInfo(d, a, b, ol = outline(d.text || '')) {
+  const text = d.text || '', L = text.length, {heads} = ol;
+  let fromH = null; for (const h of heads) { if (h.start <= a) fromH = h; else break; }
+  const inside = heads.filter(h => h.start >= a && h.start < b), toH = heads.find(h => h.start >= b && h.start - b < 400);
+  const snip = off => '« ' + short(text.slice(off, off + 80).split(/(?<=[.!?])\s/)[0], 45) + ' »';
+  const pa = pageOf(d, a), pb = pageOf(d, Math.max(a, b - 1));
+  const pages = pa ? (pa === pb ? `p. ${pa}` : `p. ${pa}–${pb}`) : '';
+  const from = a <= 0 ? 'Du début' : `De « ${short(((inside[0] && inside[0].start - a < 300) ? inside[0] : fromH || {title: ''}).title || '', 55)} »`.replace('De «  »', 'De ' + snip(a));
+  const to = b >= L ? 'jusqu\'à la fin' : toH ? `jusqu'à « ${short(toH.title, 55)} » (non inclus)` : `jusqu'à ${snip(b)}`;
+  const main = (inside[0] && inside[0].start - a < (b - a) * 0.25) ? inside[0] : fromH;
+  const subs = inside.filter(h => h.strong).slice(0, 5).map(h => short(h.title, 50));
+  return {start: a, end: b, docId: d.id, pages, where: `${from} ${to}${pages ? ' · ' + pages : ''}`, title: main ? short(main.title, 70) : `${baseName(d.nom)}${pages ? ' — ' + pages : ''}`, subs};
+}
+function cutDoc(d, k) {
+  const text = d.text || '', L = text.length;
+  if (!L) return Array.from({length: k}, (_, i) => ({docId: d.id, start: null, end: null, pages: '', where: `Partie ${i + 1} sur ${k} de « ${baseName(d.nom)} »`, title: `${baseName(d.nom)} — partie ${i + 1}/${k}`, subs: []}));
+  const ol = outline(text), cuts = [0], step = L / k;
+  for (let i = 1; i < k; i++) {
+    const ideal = step * i, prev = cuts[cuts.length - 1];
+    const ok = x => x > prev + step * 0.3 && Math.abs(x - ideal) <= step * 0.4;
+    const pick = arr => arr.filter(ok).sort((x, y) => Math.abs(x - ideal) - Math.abs(y - ideal))[0];
+    let c = pick(ol.heads.filter(h => h.strong).map(h => h.start));
+    if (c == null) c = pick(ol.heads.map(h => h.start));
+    if (c == null) c = pick(ol.paras);
+    if (c == null) c = Math.round(ideal);
+    cuts.push(Math.min(L - 1, Math.max(c, prev + 1)));
+  }
+  cuts.push(L);
+  return cuts.slice(0, -1).map((a, i) => rangeInfo(d, a, cuts[i + 1], ol));
+}
+// Nombre de séances par doc (selon la longueur du texte), puis découpe de chacun.
+function chunksFor(s, n) {
+  const docs = docsOf(s); if (!docs.length) return [];
+  n = Math.max(n, docs.length);
+  const w = docs.map(d => Math.max((d.text || '').length || d.taille, 1)), tot = w.reduce((a, b) => a + b, 0);
+  const ks = w.map(x => Math.max(1, Math.floor(n * x / tot)));
+  while (ks.reduce((a, b) => a + b, 0) < n) { let best = 0; w.forEach((x, i) => { if (x / ks[i] > w[best] / ks[best]) best = i; }); ks[best]++; }
+  while (ks.reduce((a, b) => a + b, 0) > n) { const i = ks.indexOf(Math.max(...ks)); ks[i]--; }
+  return docs.flatMap((d, i) => cutDoc(d, ks[i]));
+}
+const rangeHash = x => x.docId ? `#lire-${x.docId}${x.range ? `~${x.range[0]}-${x.range[1]}` : ''}` : '';
+// Séances déjà créées sans plage précise (anciens plannings) : on leur donne leur partie exacte.
+async function migrateRanges() {
+  let changed = [];
+  for (const s of S.subjects) for (const d of docsOf(s)) {
+    const st = studyOf(s.id).filter(x => x.docId === d.id); if (!st.length || st.every(x => x.range)) continue;
+    if (!(await docText(d))) continue;
+    const ch = cutDoc(d, st.length);
+    st.forEach((x, i) => { const c = ch[i]; x.range = [c.start, c.end]; x.where = c.where;
+      if (/— partie \d+\/\d+$/.test(x.titre)) x.titre = c.title;
+      if (/^Lis la partie \d+ sur \d+ de/.test(x.contenu)) x.contenu = `Apprends : ${c.where}. Résume en 5 lignes et note ce qui reste flou.`;
+      changed.push(x); });
+  }
+  if (changed.length) { await putMany('sessions', changed); route(); }
+}
+
+const chunkSeance = c => ({titre: c.title, contenu: `Apprends : ${c.where}.${c.subs.length > 1 ? ` Au programme : ${c.subs.join(' ; ')}.` : ''} Résume en 5 lignes et note ce qui reste flou.`, docId: c.docId, range: c.start == null ? null : [c.start, c.end], where: c.where, ressources: []});
 function fallbackPlan(s, n) {
   const docs = docsOf(s);
   if (docs.length) {
-    const tot = docs.reduce((a, d) => a + Math.max(d.taille, 1), 0); let rest = n;
-    return docs.map((d, i) => { const k = i === docs.length - 1 ? Math.max(rest, 1) : Math.max(1, Math.round(n * Math.max(d.taille, 1) / tot)); rest -= k;
-      return {titre: baseName(d.nom), objectifs: `Couvrir « ${d.nom} »`, seances: Array.from({length: k}, (_, j) => ({titre: `${baseName(d.nom)} — partie ${j + 1}/${k}`,
-        contenu: `Lis la partie ${j + 1} sur ${k} de « ${d.nom} ». Résume-la en 5 lignes et note ce qui reste flou.`, docId: d.id, ressources: []}))}; });
+    const ch = chunksFor(s, n);
+    return docs.map(d => ({titre: baseName(d.nom), objectifs: `Couvrir « ${baseName(d.nom)} »`, seances: ch.filter(c => c.docId === d.id).map(chunkSeance)})).filter(m => m.seances.length);
   }
   const parts = ['Découverte et bases', 'Pratique guidée', 'Approfondissement', 'Projet et consolidation'];
   const per = Math.ceil(n / parts.length);
   return parts.map((t, m) => ({titre: t, objectifs: '', seances: Array.from({length: Math.max(0, Math.min(per, n - m * per))}, (_, k) =>
     ({titre: `${t} — séance ${k + 1}`, contenu: `Travaille « ${s.nom} » : ${t.toLowerCase()}. Note ce que tu as compris à la fin.`, ressources: []}))})).filter(m => m.seances.length);
 }
+async function aiPlanDocs(s, n) {
+  const docs = docsOf(s), ch = chunksFor(s, n), parts = []; let budget = 150000;
+  for (const [i, d] of docs.entries()) { const t = (d.text || '').slice(0, Math.max(5000, Math.floor(budget / (docs.length - i)))); budget -= t.length; parts.push({text: `--- Document ${i + 1} : ${baseName(d.nom)} ---\n${t}`}); }
+  const list = ch.map((c, i) => `Séance ${i + 1} — document ${docs.findIndex(d => d.id === c.docId) + 1} : ${c.where}${c.subs.length ? ` (sections : ${c.subs.join(' ; ')})` : ''}`).join('\n');
+  const prompt = `Tu es un planificateur pédagogique. Les documents ci-dessus sont découpés en ${ch.length} séances de ${s.duree} minutes, dans cet ordre (ne change PAS le découpage) :
+${list}
+Sujet : ${s.nom}. Objectif : ${s.objectif || 'maîtriser le contenu'}. Niveau : ${s.niveau}.
+Pour CHAQUE séance, dans le même ordre, donne : "module" (nom court du grand thème, le même pour des séances qui se suivent), "titre" (ce qu'on apprend, précis, 4 à 9 mots, d'après le contenu réel de la partie), "contenu" (2 phrases concrètes : notions clés à retenir dans cette partie et ce qu'il faut faire), "ressources" (0 à 1 lien fiable et stable, ou []).
+Réponds uniquement en JSON : {"seances":[{"module":"","titre":"","contenu":"","ressources":[{"titre":"","url":""}]}]} avec EXACTEMENT ${ch.length} séances.`;
+  const txt = await gemini([{role: 'user', parts: [...parts, {text: prompt}]}], {json: true});
+  const j = JSON.parse(txt.replace(/^```(json)?|```$/g, '').trim()), out = Array.isArray(j.seances) ? j.seances : [];
+  if (!out.length) throw new Error('Réponse inattendue de Gemini');
+  const mods = [];
+  ch.forEach((c, i) => { const x = out[i] || {}, base = chunkSeance(c), name = String(x.module || (mods.length ? mods[mods.length - 1].titre : baseName(docs[0].nom)));
+    const seance = {...base, titre: String(x.titre || base.titre), contenu: `${x.contenu ? String(x.contenu) + ' ' : ''}À apprendre : ${c.where}.`, ressources: Array.isArray(x.ressources) ? x.ressources : []};
+    if (!mods.length || mods[mods.length - 1].titre !== name) mods.push({titre: name, objectifs: '', seances: []});
+    mods[mods.length - 1].seances.push(seance); });
+  return mods;
+}
 async function aiPlan(s, n) {
+  if (docsOf(s).some(d => d.text)) return aiPlanDocs(s, n);
   const docs = docsOf(s), parts = []; let tot = 0;
   for (const [i, d] of docs.entries()) {
     const t = await docText(d);
@@ -166,6 +269,7 @@ async function buildPlan(s, useAI) {
   busy++; try { if (!S.subjects.includes(s)) S.subjects.push(s); await put('subjects', s); return await buildPlan2(s, useAI); } finally { busy--; }
 }
 async function buildPlan2(s, useAI) {
+  for (const d of docsOf(s)) await docText(d);
   const n = Math.min(Math.max(studyDays(s, s.debut).length, 1), 150);
   let mods, ai = false;
   if (useAI && aiOn()) { try { mods = await aiPlan(s, n); ai = true; } catch (e) { toast('Gemini : ' + e.message + ' — plan simple utilisé.'); } }
@@ -176,8 +280,8 @@ async function buildPlan2(s, useAI) {
   s.modules = mods.map(m => ({titre: String(m.titre || 'Module'), objectifs: String(m.objectifs || '')}));
   const items = [];
   mods.forEach((m, mi) => (m.seances || []).forEach(x => items.push({id: uid(), subjectId: s.id, type: 'etude', ordre: k++, module: mi,
-    titre: String(x.titre || 'Séance'), docId: x.docId || (docs[(+x.doc || 0) - 1] || {}).id || null,
-    contenu: String(x.contenu || '') + (x.partie && docs[(+x.doc || 0) - 1] ? `\nÀ étudier : « ${docs[+x.doc - 1].nom} », ${x.partie}.` : ''), fait: false, notes: {appris: '', compris: '', flou: ''},
+    titre: String(x.titre || 'Séance'), docId: x.docId || (docs[(+x.doc || 0) - 1] || {}).id || null, range: x.range || null, where: x.where || '',
+    contenu: String(x.contenu || '') + (!x.where && x.partie && docs[(+x.doc || 0) - 1] ? `\nÀ étudier : « ${docs[+x.doc - 1].nom} », ${x.partie}.` : ''), fait: false, notes: {appris: '', compris: '', flou: ''},
     liens: (x.ressources || []).filter(r => safeUrl(r.url)).map(r => ({titre: String(r.titre || r.url), url: r.url}))})));
   S.sessions.push(...items); await put('subjects', s);
   await schedule(s, s.debut > today() ? s.debut : today());
@@ -187,13 +291,13 @@ async function buildPlan2(s, useAI) {
 /* ---------- rendu ---------- */
 const evLine = x => { const s = subj(x.subjectId) || {couleur: '#888', nom: '?'};
   return `<li class="${x.fait ? 'done' : ''}${x.id === S.justDone ? ' just' : ''}" data-sess="${esc(x.id)}" style="--c:${esc(s.couleur)}"><span class="t">${esc(x.heure)}<small>${esc(x.duree)} min</small></span>
-  <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}${sessLinks(x)}</span></li>`; };
+  <span class="what"><span class="dot"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}<br><b>${esc(x.titre)}</b>${x.fait ? ' <span class="tag">· fait</span>' : ''}${x.where ? `<span class="where">${esc(x.where)}</span>` : ''}${sessLinks(x)}</span></li>`; };
 // liens rapides d'une séance : explication Claude + doc à lire
 function sessLinks(x, mini = false) {
   if (x.type !== 'etude') return '';
   const d = x.docId && S.files.find(f => f.id === x.docId);
   if (mini) return claudeLink(sessionClaude(x), '', 'mini');
-  return `<span class="slinks">${claudeLink(sessionClaude(x), d ? 'Expliquer cette partie' : 'Expliquer avec Claude', 'sm')}${d ? `<a class="rlink" href="#lire-${esc(d.id)}">Lire le doc</a>` : ''}</span>`;
+  return `<span class="slinks">${d ? `<a class="rlink" href="${esc(rangeHash(x))}">${x.range ? 'Lire cette partie' : 'Lire le doc'}</a>` : ''}${claudeLink(sessionClaude(x), d ? 'Expliquer cette partie' : 'Expliquer avec Claude', 'sm')}</span>`;
 }
 const progress = id => { const st = studyOf(id); return st.length ? Math.round(100 * st.filter(x => x.fait).length / st.length) : 0; };
 
@@ -211,6 +315,58 @@ function track(s) {
   <g class="runner"><circle r="11"/><circle r="4"/></g></svg>
   <figcaption><span class="dot" style="--c:${esc(s.couleur)}"></span>${esc(s.nom)} <span class="muted">· ${Math.round(p * 100)} % du parcours</span></figcaption></figure>`;
 }
+/* ---------- mots de motivation ----------
+   Un mot du jour (le même toute la journée), un salut selon l'heure, une phrase selon où tu en es,
+   des encouragements pendant le chrono et des félicitations variées. */
+const MOTS = [
+  'Un tour après l\'autre. C\'est comme ça qu\'on finit la course.',
+  'Les champions ne s\'entraînent pas quand ils ont envie : ils s\'entraînent.',
+  'Vingt minutes aujourd\'hui valent mieux que trois heures la veille de l\'examen.',
+  'Ce que tu révises ce soir, tu le sais demain.',
+  'La régularité bat le talent quand le talent n\'est pas régulier.',
+  'Pas besoin d\'aller vite. Il faut juste ne pas s\'arrêter.',
+  'Chaque séance est un tour de piste de plus dans tes jambes.',
+  'Commence. La motivation arrive en courant.',
+  'Le plus dur, c\'est de lacer ses chaussures. Ouvre ton cours.',
+  'Tu ne cours pas contre les autres. Tu cours contre le toi d\'hier.',
+  'Un chapitre compris vaut mieux que trois chapitres survolés.',
+  'Le diplôme se gagne une séance à la fois.',
+  'Fatigué ? Fais juste les 10 premières minutes. Après, on verra.',
+  'Ce qui est flou aujourd\'hui sera clair à la révision de demain.',
+  'Les petits pas de chaque jour font les grands sprints de fin d\'année.',
+  'Ta future version te remercie déjà pour cette séance.',
+  'Discipline aujourd\'hui, liberté le jour de l\'examen.',
+  'Respire, concentre-toi, et lance le chrono.',
+  'Le dernier virage est toujours le plus beau. Tiens bon.',
+  'Personne ne voit l\'entraînement. Tout le monde voit le résultat.',
+  'Une page, puis une autre. C\'est déjà une victoire.',
+  'Tu as déjà fait le plus difficile : tu as commencé ce parcours.',
+  'Apprendre, c\'est comme courir : ça devient facile en le faisant.',
+  'Garde le rythme. La ligne d\'arrivée approche.',
+  'Ce n\'est pas la vitesse qui compte, c\'est la constance.',
+  'Mets ton téléphone loin, ton cours devant toi, et fonce.',
+  'Chaque notion apprise est un obstacle franchi.',
+  'Tu es plus proche du but qu\'hier.',
+  'Les grandes réussites sont faites de séances ordinaires.',
+  'Aujourd\'hui, tu t\'entraînes. Le jour J, tu cours.'];
+const WIN = ['Tour validé, bien joué !', 'Encore un tour dans les jambes. Bravo !', 'Excellent ! Ta régularité paie.', 'Séance bouclée. Tu avances, continue !',
+  'Ligne franchie ! Note vite ce que tu as retenu.', 'Bravo ! Un pas de plus vers l\'examen.', 'Tu gères. Prends 5 minutes de pause, tu les as méritées.'];
+const GO = ['C\'est parti ! Concentre-toi, tu peux le faire.', 'Départ ! Téléphone de côté, on fonce.', 'Top départ. Un tour à la fois.', 'À toi de jouer !'];
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const motDuJour = (d = today()) => MOTS[[...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % MOTS.length];
+const hello = () => { const h = new Date().getHours(); return h < 5 ? 'Encore debout ? Ne veille pas trop' : h < 12 ? 'Bonjour' : h < 18 ? 'Bon après-midi' : 'Bonsoir'; };
+function cheer(left, done, streak) {
+  if (!left && done) return streak > 1 ? `${streak} jours de suite. Tu es en feu, garde cette série !` : 'Journée bouclée. Repose-toi, tu l\'as bien mérité.';
+  if (!left) return 'Pas de séance aujourd\'hui : récupère, la course reprend demain.';
+  if (done) return `Déjà ${done} de faite${done > 1 ? 's' : ''}. Plus que ${left}, tu y es presque !`;
+  if (streak > 1) return `${streak} jours de suite : ne casse pas la série aujourd'hui !`;
+  return left > 1 ? 'Commence par la première. Le reste suivra.' : 'Une seule séance et la journée est gagnée.';
+}
+// encouragement du chrono selon le temps écoulé
+const chronoCheer = f => f >= 1 ? 'Ligne d\'arrivée ! Valide ta séance.' : f >= .9 ? 'Sprint final, plus que quelques minutes !' : f >= .75 ? 'Dernier virage, tiens bon !' :
+  f >= .5 ? 'Mi-parcours. Tu fais du bon travail.' : f >= .25 ? 'Bon rythme, continue comme ça.' : 'Départ lancé. Reste concentré.';
+const REST = ['Repos', 'Récupération', 'Jour off', 'Pause méritée'];
+
 function hero(list, extra) {
   const d = new Date(), t = today(), nm = d.getHours() * 60 + d.getMinutes();
   const left = list.filter(x => !x.fait), done = list.length - left.length, mn = left.reduce((a, x) => a + x.duree, 0);
@@ -228,10 +384,12 @@ function hero(list, extra) {
     <div class="row"><button class="go" data-act="chrono" data-id="${esc(nx.id)}">Lancer le chrono · ${esc(nx.duree)} min</button><button data-act="opensess" data-id="${esc(nx.id)}">Voir la séance</button></div></div>`; }
   else if (list.length) bib = `<div class="bib won"><span class="bn" aria-hidden="true">${done}</span><div class="bt"><b>Journée bouclée.</b><span class="small">${done} séance${done > 1 ? 's' : ''} validée${done > 1 ? 's' : ''} aujourd'hui. Pense à noter ce que tu as retenu.</span></div></div>`;
   const ms = mainSubject(list);
-  return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))}</p>
+  return `<section class="hero"><div class="hero-txt"><p class="kick">${esc(fmtDay(t))} · ${esc(hello())}</p>
   ${extra || `<h1>${left.length ? `Encore <em>${left.length}</em> séance${left.length > 1 ? 's' : ''} aujourd'hui` : list.length ? 'Tout est fait, <em>bravo</em>' : 'Jour de repos'}</h1>
+  <p class="cheer">${esc(cheer(left.length, done, streak))}</p>
   ${bib}
-  <ul class="stats"><li><b><span data-count="${done}">${done}</span>/${list.length}</b><span>séances du jour</span></li><li><b data-count="${streak}">${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}</div>
+  <ul class="stats"><li><b><span data-count="${done}">${done}</span>/${list.length}</b><span>séances du jour</span></li><li><b data-count="${streak}">${streak}</b><span>jour${streak > 1 ? 's' : ''} de suite</span></li><li><b>${Math.floor(wk / 60)} h ${pad(wk % 60)}</b><span>prévues sur 7 jours</span></li></ul>`}
+  <blockquote class="motiv"><span>Mot du jour</span>${esc(motDuJour())}</blockquote></div>
   ${ms ? track(ms) : `<figure class="track" data-p="0"><svg viewBox="0 0 400 220" aria-hidden="true"><rect class="tartan" x="16" y="16" width="368" height="188" rx="94"/><rect class="infield" x="48" y="48" width="304" height="124" rx="62"/><path class="mid" d="${CL}"/><text class="jl" x="200" y="124">Prêt ?</text><g class="runner"><circle r="11"/><circle r="4"/></g></svg></figure>`}</section>`;
 }
 function vToday() {
@@ -256,7 +414,7 @@ function vWeek() {
   <div class="row"><button data-act="wk" data-d="-1" aria-label="Semaine précédente">←</button><button data-act="wk" data-d="0">Aujourd'hui</button><button data-act="wk" data-d="1" aria-label="Semaine suivante">→</button></div></div>
   <div class="week">${days.map(d => `<div class="col ${d === t ? 'today' : ''}"><h3>${esc(parseD(d).toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric'}))}</h3>
   ${S.sessions.filter(x => x.date === d).sort((a, b) => a.heure.localeCompare(b.heure)).map(x => { const s = subj(x.subjectId) || {};
-    return `<div class="evw"><button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>${sessLinks(x, true)}</div>`; }).join('')}</div>`).join('')}</div>`;
+    return `<div class="evw"><button class="ev ${x.type === 'revision' ? 'rev' : ''} ${x.fait ? 'ok' : ''}" style="--c:${esc(s.couleur)}" data-sess="${esc(x.id)}"><b>${esc(x.heure)}</b> ${esc(x.titre)}</button>${sessLinks(x, true)}</div>`; }).join('') || `<p class="rest">${REST[parseD(d).getDate() % REST.length]}</p>`}</div>`).join('')}</div>`;
 }
 
 function vSubjects() {
@@ -349,7 +507,8 @@ const ocr = (mediaType, data) => gemini([{role: 'user', parts: [{inline_data: {m
 const fmtMinutes = chars => { const m = Math.max(1, Math.round(chars / 900)); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`; };
 const extracting = new Map();
 function docText(f, {force = false} = {}) {
-  if (f.text != null && !force) return Promise.resolve(f.text);
+  const needPages = /pdf/.test(f.type) && f.kind === 'pdf' && !f.pageStarts; // anciens docs : on récupère les pages
+  if (f.text != null && !force && !needPages) return Promise.resolve(f.text);
   if (extracting.has(f.id)) return extracting.get(f.id);
   if (!f.blob) return Promise.resolve(null); // fichier pas encore arrivé depuis le compte
   const p = (async () => {
@@ -357,7 +516,7 @@ function docText(f, {force = false} = {}) {
     try {
       const file = f.blob instanceof File ? f.blob : new File([f.blob], f.nom, {type: f.type});
       const r = await window.Extract.extractFile(file, {ocr: aiOn() ? ocr : null, forceOcr: force && aiOn(), progress: m => { const x = $('#readProg'); if (x) x.textContent = m; }});
-      Object.assign(f, {text: r.text || '', kind: r.kind, pages: r.pages || null});
+      Object.assign(f, {text: r.text || '', kind: r.kind, pages: r.pages || null, pageStarts: r.pageStarts || null});
       if (!f.text.trim()) f.err = 'Aucun texte trouvé dans ce doc.';
     } catch (e) { f.text = null; f.err = e.message || 'Lecture impossible.'; }
     delete f.etat; await put('files', f); extracting.delete(f.id); return f.text;
@@ -386,6 +545,7 @@ const CLAUDE_ASK = "Explique-moi clairement cette partie de mon cours, en franç
 // Partie du doc qui revient à une séance : le doc est découpé en parts égales entre les séances qui l'étudient.
 function sessionExcerpt(x) {
   const d = x.docId && S.files.find(f => f.id === x.docId); if (!d || !d.text) return '';
+  if (x.range) return d.text.slice(x.range[0], x.range[1]);
   const same = S.sessions.filter(y => y.type === 'etude' && y.subjectId === x.subjectId && y.docId === x.docId).sort((a, b) => a.ordre - b.ordre);
   const k = Math.max(0, same.findIndex(y => y.id === x.id)), m = Math.max(1, same.length), L = d.text.length;
   let a = Math.floor(L * k / m), b = Math.floor(L * (k + 1) / m);
@@ -395,7 +555,7 @@ function sessionExcerpt(x) {
 }
 function sessionClaude(x) {
   const s = subj(x.subjectId), d = x.docId && S.files.find(f => f.id === x.docId);
-  return claudeUrl(`${CLAUDE_ASK}\n\nMatière : ${s.nom}${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}.\nSéance : « ${x.titre} » — ${x.contenu}${d ? `\nDocument : ${baseName(d.nom)}` : ''}`,
+  return claudeUrl(`${CLAUDE_ASK}\n\nMatière : ${s.nom}${s.objectif ? ` (objectif : ${s.objectif})` : ''}, niveau ${s.niveau}.\nSéance : « ${x.titre} » — ${x.contenu}${d ? `\nDocument : ${baseName(d.nom)}${x.where ? ` — ${x.where}` : ''}` : ''}`,
     sessionExcerpt(x), x.notes && x.notes.flou ? `Ce qui reste flou pour moi : ${x.notes.flou}` : '', projOf(s));
 }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch { const a = document.createElement('textarea'); a.value = t; document.body.append(a); a.select(); let ok = false; try { ok = document.execCommand('copy'); } catch {} a.remove(); return ok; } }
@@ -425,8 +585,8 @@ const POS = lsGet('calendrie.pos', {}), POST = lsGet('calendrie.posT', {}); // p
 const savePos = id => { lsSet('calendrie.pos', POS); if (id) { POST[id] = Date.now(); lsSet('calendrie.posT', POST); changed(true); } };
 const mt = t => window.MathText ? window.MathText.renderInline(t) : esc(t);
 const fmtRate = r => `${Math.round(r * 100) / 100}×`.replace('.', ',');
-function vReader(id) {
-  const d = S.files.find(f => f.id === id);
+function vReader(arg) {
+  const id = arg.split('~')[0], d = S.files.find(f => f.id === id);
   if (!d) return `<p>Ce doc n'existe plus. <a href="#docs">Retour aux docs</a></p>`;
   const used = S.subjects.filter(z => (z.docIds || []).includes(d.id));
   return `<div class="reader"><a href="#docs" class="back">← Mes docs</a>
@@ -435,13 +595,14 @@ function vReader(id) {
   <div class="row rbar"><button class="go" id="readBtn" data-act="read"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>Écouter</span></button>
   <button data-act="voice">Voix et vitesse</button><button data-act="claudesel">Expliquer avec Claude</button><button data-act="openfile" data-raw="1" data-fid="${esc(d.id)}">Fichier original</button>
   ${/pdf|image/.test(d.type) ? `<button class="link" data-act="reocr" data-id="${esc(d.id)}" title="Pour les formules ou un PDF mal lu">Relire avec Gemini (formules)</button>` : ''}</div>
-  <div class="progress-line"><div id="docProgress"></div></div>
+  <div id="rangeBar"></div><div class="progress-line"><div id="docProgress"></div></div>
   <article class="doc-body" id="docBody" tabindex="0"><p class="muted" id="readProg">Lecture du doc…</p></article></div>`;
 }
-async function openReader(id) {
-  const d = S.files.find(f => f.id === id); if (!d) return;
+async function openReader(arg) {
+  const [id, rg] = arg.split('~'), d = S.files.find(f => f.id === id); if (!d) return;
   const text = await docText(d);
-  if (location.hash.slice(1) !== 'lire-' + id) return;
+  if (location.hash.slice(1) !== 'lire-' + arg) return;
+  const m = /^(\d+)-(\d+)$/.exec(rg || ''); R.want = m ? rangeInfo(d, +m[1], +m[2]) : null;
   if (!text) { $('#docBody').innerHTML = `<p class="warn">${esc(d.err || (d.blob ? 'Lecture impossible.' : NOBLOB))}</p>${aiOn() ? '' : '<p class="muted small">Les photos et PDF scannés demandent Gemini (Réglages).</p>'}`; return; }
   buildReader({id: d.id, title: baseName(d.nom), kind: d.kind || docKind(d.type), pages: d.pages, text});
 }
@@ -467,7 +628,15 @@ function buildReader(doc) {
     frag.append(p);
   }
   body.append(frag);
-  R.doc = {...doc, lang, sents};
+  R.doc = {...doc, lang, sents}; R.range = null;
+  const W = R.want; R.want = null;
+  if (W) { // partie de la séance : surlignée, le reste en retrait, lecture limitée à elle
+    let a = sents.findIndex(x => x.end > W.start), b = sents.length - 1; while (b > 0 && sents[b].start >= W.end) b--;
+    if (a >= 0 && b >= a) { R.range = {a, b, ...W}; for (let i = a; i <= b; i++) sents[i].el.classList.add('inrange'); body.classList.add('ranged');
+      const chars = sents.slice(a, b + 1).reduce((n, x) => n + x.text.length, 0);
+      $('#rangeBar').innerHTML = `<div class="rangebar"><span class="kick">Ta partie à apprendre</span><b>${esc(W.where)}</b><span class="muted small">~${fmtMinutes(chars)} d'écoute · ${(b - a + 1)} phrases</span>
+      <div class="row"><button class="go" data-act="playrange">Écouter cette partie</button><a class="btn" href="#lire-${esc(doc.id)}">Voir tout le doc</a></div></div>`; }
+  } else body.classList.remove('ranged');
   // chaque titre de partie reçoit son lien Claude (texte jusqu'au titre suivant)
   const heads = [...body.querySelectorAll('h3')];
   heads.forEach((h, i) => {
@@ -476,18 +645,26 @@ function buildReader(doc) {
     h.insertAdjacentHTML('beforeend', ' ' + claudeLink(claudeUrl(`${CLAUDE_ASK}\n\nDocument : ${doc.title}\nPartie : ${h.textContent.trim()}`, doc.text.slice(from, to), '', projOf(subjOfDoc(doc.id))), 'Expliquer'));
   });
   $('#docMeta').textContent = `${doc.kind}${doc.pages ? ` · ${doc.pages} page${doc.pages > 1 ? 's' : ''}` : ''} · ${doc.text.length.toLocaleString('fr-FR')} caractères · ~${fmtMinutes(doc.text.length)} d'écoute`;
-  const pos = POS[doc.id] || 0;
-  if (R.playing && R.playing.kind === 'doc' && R.playing.id === doc.id) markCurrent(narrator.index, false); else markCurrent(pos, false);
+  let pos = POS[doc.id] || 0;
+  if (R.range && (pos < R.range.a || pos > R.range.b)) pos = R.range.a;
+  if (R.playing && R.playing.kind === 'doc' && R.playing.id === doc.id) markCurrent(narrator.index + (R.playing.off || 0), false); else markCurrent(pos, false);
   updateReadBtn();
-  if (pos > 0 && sents[pos]) sents[pos].el.scrollIntoView({block: 'center'});
+  if ((pos > 0 || R.range) && sents[pos]) sents[pos].el.scrollIntoView({block: 'center'});
 }
 function playDoc(start) {
   const d = R.doc; if (!d) return;
-  if (!R.playing || R.playing.kind !== 'doc' || R.playing.id !== d.id) {
-    narrator.load(d.sents.map(s => ({text: s.text})), {title: d.title, lang: d.lang}, start != null ? start : (POS[d.id] || 0));
-    R.playing = {kind: 'doc', id: d.id};
-  } else if (start != null) narrator.setIndex(start);
-  narrator.playFrom(start != null ? start : narrator.index);
+  const rg = R.range, inR = i => rg && i >= rg.a && i <= rg.b;
+  if (start == null) { // bouton Écouter : reprend là où on en était, sinon au début de la partie
+    start = R.playing && R.playing.kind === 'doc' && R.playing.id === d.id ? narrator.index + (R.playing.off || 0) : (POS[d.id] || 0);
+    if (rg && !inR(start)) start = rg.a;
+  }
+  // dans la partie de la séance : seules ses phrases sont lues ; ailleurs : tout le doc
+  const off = inR(start) ? rg.a : 0, end = inR(start) ? rg.b : d.sents.length - 1;
+  if (!R.playing || R.playing.kind !== 'doc' || R.playing.id !== d.id || (R.playing.off || 0) !== off || R.playing.end !== end) {
+    narrator.load(d.sents.slice(off, end + 1).map(s => ({text: s.text})), {title: d.title + (off || end < d.sents.length - 1 ? ' · ta partie' : ''), lang: d.lang}, start - off);
+    R.playing = {kind: 'doc', id: d.id, off, end, whole: !off && end === d.sents.length - 1};
+  } else narrator.setIndex(start - off);
+  narrator.playFrom(start - off);
 }
 function readBtn() {
   if (R.playing && R.playing.kind === 'doc' && R.doc && R.playing.id === R.doc.id && narrator.state !== 'idle') narrator.toggle(); else playDoc();
@@ -551,6 +728,11 @@ function vSettings() {
   <label style="display:flex;gap:8px;font-weight:500"><input type="checkbox" id="auto" ${set.auto !== false ? 'checked' : ''} style="width:auto"> Quand j'ajoute un doc, créer tout de suite son planning d'étude</label>
   <div class="grid2"><div><label for="autoH">Heure des séances</label><input id="autoH" type="time" value="${esc(set.autoH || '18:00')}"></div><div><label for="autoD">Durée (min)</label><input id="autoD" type="number" min="15" max="240" value="${esc(set.autoD || 60)}"></div></div>
   <p class="muted small">Du lundi au vendredi, environ une séance pour 6 000 caractères de cours, avec une révision chaque jour. Tu peux tout changer ensuite dans le sujet.</p>
+  <h2>Sonnerie de fin de chrono</h2>
+  <label for="sound">Son quand le temps est écoulé</label>
+  <div class="row"><select id="sound" style="max-width:260px">${Object.entries(SOUNDS).map(([k, v]) => `<option value="${k}" ${(set.sound || 'sifflet') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select><button data-act="trysound">Essayer</button></div>
+  <label for="vol">Volume de la sonnerie : <b id="volv">${esc(set.vol ?? 100)} %</b></label><input id="vol" type="range" min="20" max="100" step="5" value="${esc(set.vol ?? 100)}" style="max-width:320px;width:100%">
+  <p class="muted small">La sonnerie joue deux fois si tu ne réagis pas, avec une vibration sur Android. Le son suit aussi le volume de ton téléphone : monte-le avec les boutons sur le côté. Sur un iPhone ancien, coupe le mode silencieux. Si l'écran est verrouillé, seule la notification te prévient.</p>
   <h2>Rappels</h2>
   <label for="lead">Me prévenir avant chaque séance (minutes)</label><input id="lead" type="number" min="0" max="240" value="${esc(set.lead)}" style="max-width:140px">
   <p class="small"><b>Sur cet appareil :</b> notifications tant que Calendrie est ouverte ou installée.</p><button data-act="notif">${set.notif ? 'Notifications activées' : 'Activer les notifications'}</button>
@@ -615,6 +797,52 @@ function runTrack(tr, anim) {
   const step = now => { const k = Math.max(0, Math.min(1, (now - t0) / D)); put(p * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(step); };
   requestAnimationFrame(step);
 }
+/* ---------- sonnerie de fin de chrono ----------
+   Sons fabriqués par le navigateur (Web Audio), aucun fichier à télécharger.
+   Sur iPhone, le son doit être « débloqué » par un toucher : on le fait quand tu lances le chrono. */
+const SOUNDS = {sifflet: 'Sifflet d\'arbitre', bips: 'Bips de montre', cloche: 'Cloche du dernier tour', aucun: 'Aucun son'};
+let AC = null;
+function audio() {
+  const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+  // iPhone (Safari 16.4+) : son en mode « lecture » : plus fort, et joue même en mode silencieux
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  if (!AC) AC = new C(); if (AC.state === 'suspended') AC.resume().catch(() => {});
+  return AC;
+}
+function unlockAudio() { const a = audio(); if (!a) return; const b = a.createBuffer(1, 1, 22050), s = a.createBufferSource(); s.buffer = b; s.connect(a.destination); s.start(0); }
+function env(a, g, t, att, hold, rel, vol) { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.setValueAtTime(vol, t + att + hold); g.gain.exponentialRampToValueAtTime(0.0001, t + att + hold + rel); }
+function whistle(a, out, t, dur) {
+  const o = a.createOscillator(), lfo = a.createOscillator(), lg = a.createGain(), g = a.createGain();
+  o.type = 'triangle'; o.frequency.value = 3000; lfo.frequency.value = 32; lg.gain.value = 190;
+  lfo.connect(lg).connect(o.frequency); o.connect(g).connect(out); env(a, g, t, .02, dur, .06, 1);
+  o.start(t); lfo.start(t); o.stop(t + dur + .12); lfo.stop(t + dur + .12);
+}
+function beep(a, out, t) { const o = a.createOscillator(), g = a.createGain(); o.type = 'square'; o.frequency.value = 2093; o.connect(g).connect(out); env(a, g, t, .005, .1, .03, .7); o.start(t); o.stop(t + .16); }
+function ding(a, out, t) {
+  [[1, 1], [2.76, .55], [5.4, .3], [8.93, .15]].forEach(([k, v]) => { const o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.value = 1320 * k; o.connect(g).connect(out); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + .005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.2 / Math.sqrt(k)); o.start(t); o.stop(t + 2.3); });
+}
+// joue la sonnerie choisie ; renvoie sa durée en secondes
+function ring(kind = set.sound || 'sifflet') {
+  if (kind === 'aucun') return 0; const a = audio(); if (!a) return 0;
+  // gain fort puis compresseur-limiteur : le plus fort possible sans grésiller
+  const vol = (set.vol ?? 100) / 100, out = a.createGain(), comp = a.createDynamicsCompressor(), master = a.createGain();
+  out.gain.value = 3.2; comp.threshold.value = -12; comp.knee.value = 0; comp.ratio.value = 20; comp.attack.value = .002; comp.release.value = .1;
+  master.gain.value = 1.9; const pre = a.createGain(), clip = a.createWaveShaper(), curve = new Float32Array(2049);
+  for (let i = 0; i < curve.length; i++) { const x = i / 1024 - 1; curve[i] = .98 * Math.tanh(2.4 * x) / Math.tanh(2.4); } // écrêtage doux : fort mais sans grésiller
+  pre.gain.value = .55; clip.curve = curve; clip.oversample = '4x';
+  const fin = a.createGain(); fin.gain.value = vol;
+  out.connect(comp).connect(master).connect(pre).connect(clip).connect(fin).connect(a.destination); let t = a.currentTime + .05;
+  if (kind === 'bips') { for (let r = 0; r < 3; r++) { for (let i = 0; i < 4; i++) beep(a, out, t + i * .18); t += 1.1; } return 3.3; }
+  if (kind === 'cloche') { for (let i = 0; i < 3; i++) ding(a, out, t + i * .45); return 3.2; }
+  whistle(a, out, t, .22); whistle(a, out, t + .4, .22); whistle(a, out, t + .8, 1.1); return 2.1;
+}
+function endAlarm() {
+  ring(); if (navigator.vibrate) try { navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
+  if ((set.sound || 'sifflet') !== 'aucun') setTimeout(() => { if (CH && CH.ended) ring(); }, 4000); // une 2e fois si tu n'as pas encore réagi
+}
+
 /* ---------- chrono de séance ---------- */
 let CH = null;
 function chrono(id) {
@@ -623,17 +851,18 @@ function chrono(id) {
   CH = {id, total: x.duree * 60, left: x.duree * 60, run: true, last: Date.now()};
   dlg(`<div class="chrono" style="--c:${esc(s.couleur)}"><span class="small muted">${esc(s.nom)}</span><h2 style="margin-top:4px">${esc(x.titre)}</h2>
   <div class="cwrap"><svg class="cring" viewBox="0 0 220 220" aria-hidden="true"><circle cx="110" cy="110" r="96"/><circle class="v" cx="110" cy="110" r="96" pathLength="100"/></svg><div class="clock" id="clock" role="timer">--:--</div></div>
-  <p class="small">${esc(x.contenu)}</p>
+  <p class="ccheer" id="ccheer" aria-live="polite">${esc(chronoCheer(0))}</p><p class="small">${esc(x.contenu)}</p>
   <div class="row" style="justify-content:center"><button data-act="chpause" id="chp">Pause</button><button class="go" data-act="chdone" data-id="${esc(id)}">J'ai fini</button><button data-act="chstop">Arrêter</button></div></div>`);
-  tick(); CH.h = setInterval(tick, 250);
+  tick(); CH.h = setInterval(tick, 250); toast(pick(GO));
 }
 function tick() {
   if (!CH) return; const c = $('#clock');
   if (!c || !$('#dlg').open) { clearInterval(CH.h); CH = null; return; }
   const now = Date.now(); if (CH.run) CH.left -= (now - CH.last) / 1000; CH.last = now;
-  const l = Math.max(0, CH.left); c.textContent = `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
+  const l = Math.max(0, CH.left); c.textContent = l <= 0 ? 'Fini !' : `${pad(Math.floor(l / 60))}:${pad(Math.floor(l % 60))}`;
   $('.cring .v').style.strokeDashoffset = (100 * (1 - l / CH.total)).toFixed(2);
-  if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end');
+  const cc = $('#ccheer'), msg = chronoCheer(1 - l / CH.total); if (cc && cc.textContent !== msg) cc.textContent = msg;
+  if (l <= 0 && !CH.ended) { CH.ended = true; c.textContent = 'Fini !'; $('.chrono').classList.add('end'); endAlarm();
     if (set.notif && 'Notification' in window && Notification.permission === 'granted') try { new Notification('Temps écoulé', {body: 'Valide ta séance et note ce que tu as retenu.'}); } catch {} }
 }
 const dlg = html => { $('#dlgBody').innerHTML = html; const d = $('#dlg'); if (!d.open) d.showModal(); };
@@ -713,7 +942,7 @@ function sessDlg(id) {
   const st = x.date.replace(/-/g, '') + 'T' + x.heure.replace(':', '') + '00', en = (() => { const d = parseD(x.date); d.setMinutes(toMin(x.heure) + x.duree); return ymd(d).replace(/-/g, '') + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; })();
   const gcal = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(s.nom + ' — ' + x.titre)}&dates=${st}/${en}&details=${encodeURIComponent(x.contenu)}`;
   dlg(`<span class="dot" style="--c:${esc(s.couleur)}"></span><span class="tag">${esc(s.nom)}</span> ${x.type === 'revision' ? '<span class="tag rev">révision</span>' : ''}
-  <h2 style="margin-top:6px">${esc(x.titre)}</h2><p>${esc(x.contenu)}</p>${x.type === 'etude' ? `<p>${claudeLink(sessionClaude(x), x.docId ? 'Expliquer cette partie avec Claude' : 'Expliquer avec Claude')}</p>` : ''}
+  <h2 style="margin-top:6px">${esc(x.titre)}</h2>${x.where ? `<p class="where big">${esc(x.where)}</p>` : ''}<p>${esc(x.contenu)}</p>${x.type === 'etude' ? `<p>${claudeLink(sessionClaude(x), x.docId ? 'Expliquer cette partie avec Claude' : 'Expliquer avec Claude')}</p>` : ''}
   <form id="sessf" data-id="${esc(id)}"><div class="grid2"><div><label for="sd">Date</label><input id="sd" type="date" name="date" value="${esc(x.date)}"></div><div><label for="sh">Heure</label><input id="sh" type="time" name="heure" value="${esc(x.heure)}"></div></div>
   <label style="display:flex;gap:8px;font-weight:600;font-size:16px;margin-top:16px"><input type="checkbox" name="fait" ${x.fait ? 'checked' : ''} style="width:22px;height:22px"> Séance faite</label>
   <label for="na">Ce que j'ai appris</label><textarea id="na" name="appris">${esc(x.notes.appris)}</textarea>
@@ -722,7 +951,7 @@ function sessDlg(id) {
   <label>Liens de la séance</label><ul class="list">${x.liens.map(l => `<li><a href="${esc(safeUrl(l.url))}" target="_blank" rel="noopener">${esc(l.titre)}</a></li>`).join('') || '<li class="muted small">Aucun lien</li>'}</ul>
   <div class="row"><input name="lt" placeholder="Titre du lien" style="flex:1 1 140px"><input name="lu" type="url" placeholder="https://…" style="flex:2 1 200px"></div>
   <div class="row" style="margin-top:18px"><button class="pri">Enregistrer</button><a class="btn" href="${esc(gcal)}" target="_blank" rel="noopener">Ajouter à Google Agenda</a>
-  ${x.docId && S.files.some(f => f.id === x.docId) ? `<button type="button" data-act="opendoc" data-id="${esc(x.docId)}">Ouvrir le doc</button>` : ''}<button type="button" data-act="explain" data-id="${esc(id)}">Demander à l'assistant</button><button type="button" data-act="close">Fermer</button></div></form>`);
+  ${x.docId && S.files.some(f => f.id === x.docId) ? `<button type="button" class="go" data-act="opendoc" data-id="${esc(x.docId)}" data-href="${esc(rangeHash(x))}">${x.range ? 'Lire cette partie' : 'Ouvrir le doc'}</button>` : ''}<button type="button" data-act="explain" data-id="${esc(id)}">Demander à l'assistant</button><button type="button" data-act="close">Fermer</button></div></form>`);
 }
 
 /* ---------- actions ---------- */
@@ -769,13 +998,14 @@ async function act(a, el) {
     dlg(`<h2 style="margin-top:0">Supprimer « ${esc(d.nom)} » ?</h2><p>${used.length ? 'Il est lié à : ' + used.map(z => esc(z.nom)).join(', ') + '. Les séances restent, mais le doc ne sera plus joint.' : 'Ce doc sera effacé de cet appareil.'}</p><div class="row"><button class="pri danger" data-act="docdel2" data-id="${esc(id)}">Supprimer</button><button data-act="close">Annuler</button></div>`); return; }
   if (a === 'docdel2') { await del('files', id); S.files = S.files.filter(f => f.id !== id); if (S.sel) S.sel.delete(id);
     for (const z of S.subjects.filter(z => (z.docIds || []).includes(id))) { z.docIds = z.docIds.filter(x => x !== id); await put('subjects', z); } closeDlg(); return route(); }
-  if (a === 'chrono') return chrono(id);
+  if (a === 'chrono') { unlockAudio(); return chrono(id); }
+  if (a === 'trysound') { unlockAudio(); set.sound = $('#sound').value; set.vol = +$('#vol').value; saveSet(); if (set.sound === 'aucun') return toast('Aucun son choisi.'); ring(); return; }
   if (a === 'opensess') return sessDlg(id);
   if (a === 'chpause' && CH) { CH.run = !CH.run; CH.last = Date.now(); el.textContent = CH.run ? 'Pause' : 'Reprendre'; return; }
   if (a === 'chstop') { if (CH) clearInterval(CH.h); CH = null; return closeDlg(); }
   if (a === 'chdone') { if (CH) clearInterval(CH.h); CH = null; const x = S.sessions.find(y => y.id === id);
     if (!x.fait) { x.fait = true; S.justDone = id; await put('sessions', x); }
-    closeDlg(); route(); burst(); sessDlg(id); return toast('Tour validé. Note ce que tu as retenu pendant que c\'est frais.'); }
+    closeDlg(); route(); burst(); sessDlg(id); return toast(pick(WIN)); }
   if (a === 'demo') return demo();
   if (a === 'wk') { S.weekOff = el.dataset.d === '0' ? 0 : S.weekOff + +el.dataset.d; return route(); }
   if (a === 'editplan') return editPlan(id);
@@ -789,6 +1019,7 @@ async function act(a, el) {
   if (a === 'dellink') { const s = subj(id); s.liens.splice(+el.dataset.i, 1); await put('subjects', s); return route(); }
   if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && !el.dataset.raw) { closeDlg(); location.hash = 'lire-' + f.id; return; } if (!f.blob) return toast(NOBLOB); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
   if (a === 'read') return readBtn();
+  if (a === 'playrange') return R.range && playDoc(R.range.a);
   if (a === 'claudesel') { const d = R.doc; if (!d) return;
     let t = String(getSelection()).trim(), where = 'le passage sélectionné';
     if (!t) { const i = R.playing && R.playing.kind === 'doc' ? narrator.index : (POS[d.id] || 0); t = d.sents.slice(Math.max(0, i - 2), i + 18).map(x => x.text).join(' '); where = 'le passage où j\'en suis'; }
@@ -811,7 +1042,7 @@ async function act(a, el) {
   if (a === 'voice') return voiceDlg();
   if (a === 'testvoice') { narrator.load([{text: 'Bonjour ! Je suis la voix qui va te lire tes cours. Est-ce que ce ton te convient ?'}], {title: 'Test de la voix', lang: 'fr'}); R.playing = {kind: 'test'}; return narrator.playFrom(0); }
   if (a === 'reocr') { const f = S.files.find(y => y.id === id); if (!aiOn()) return toast('Il faut Gemini pour transcrire.'); $('#docBody').innerHTML = '<p class="muted" id="readProg">Gemini transcrit le doc page par page…</p>'; await docText(f, {force: true}); return route(); }
-  if (a === 'opendoc') { const f = S.files.find(y => y.id === id); if (!f) return toast('Ce doc a été supprimé.'); closeDlg(); location.hash = 'lire-' + f.id; return; }
+  if (a === 'opendoc') { const f = S.files.find(y => y.id === id); if (!f) return toast('Ce doc a été supprimé.'); closeDlg(); location.hash = (el.dataset.href || '#lire-' + f.id).slice(1); return; }
   if (a === 'delfile') { await del('files', el.dataset.fid); S.files = S.files.filter(f => f.id !== el.dataset.fid); return route(); }
   if (a === 'savekey' || a === 'testkey') { set.key = $('#key').value; set.key = myKeys().join(','); set.model = $('#model').value; saveSet(); if (a === 'savekey') return toast('Réglages enregistrés.');
     el.disabled = true; try { await gemini([{role: 'user', parts: [{text: 'Réponds juste : OK'}]}]); toast(myKeys().length ? `Gemini répond (${myKeys().length} clé${myKeys().length > 1 ? 's' : ''} perso${serverAI ? ` + ${serverAI} du site` : ''}).` : `Gemini répond via les ${serverAI} clés du site.`); } catch (e) { toast(e.message); } el.disabled = false; return; }
@@ -892,7 +1123,7 @@ document.addEventListener('submit', async e => {
     if (f.id === 'sessf') { const x = S.sessions.find(y => y.id === f.dataset.id); if (!x.fait && fd.get('fait') === 'on') S.justDone = x.id;
       Object.assign(x, {date: fd.get('date') || x.date, heure: fd.get('heure') || x.heure, fait: fd.get('fait') === 'on', notes: {appris: fd.get('appris'), compris: fd.get('compris'), flou: fd.get('flou')}});
       const u = safeUrl(fd.get('lu')); if (u) x.liens.push({titre: fd.get('lt') || u, url: u});
-      await put('sessions', x); closeDlg(); const won = S.justDone === x.id; route(); if (won) burst(); toast(won ? 'Tour validé, bien joué.' : 'Séance enregistrée.'); }
+      await put('sessions', x); closeDlg(); const won = S.justDone === x.id; route(); if (won) burst(); toast(won ? pick(WIN) : 'Séance enregistrée.'); }
   } catch (err) { toast(err.message); const g = $('#go'); if (g) { g.disabled = false; g.textContent = 'Ranger dans l\'agenda'; } }
 });
 document.addEventListener('change', async e => {
@@ -913,13 +1144,15 @@ document.addEventListener('change', async e => {
       Object.assign(S, {subjects: j.subjects || [], sessions: j.sessions || [], files}); location.hash = 'aujourdhui'; route(); toast('Sauvegarde importée.');
     } catch (err) { toast('Fichier de sauvegarde invalide.'); }
   }
+  if (e.target.id === 'sound') { set.sound = e.target.value; saveSet(); }
+  if (e.target.id === 'vol') { set.vol = +e.target.value; saveSet(); unlockAudio(); ring(); }
   if (e.target.id === 'lead') { set.lead = +e.target.value || 0; saveSet(); }
   if (e.target.id === 'auto') { set.auto = e.target.checked; saveSet(); toast(set.auto ? 'Planning automatique activé.' : 'Planning automatique désactivé.'); }
   if (e.target.id === 'autoH' && e.target.value) { set.autoH = e.target.value; saveSet(); }
   if (e.target.id === 'autoD') { set.autoD = Math.min(240, Math.max(15, +e.target.value || 60)); saveSet(); }
 });
 window.addEventListener('hashchange', route);
-document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); });
+document.addEventListener('input', e => { if (e.target.id === 'rateRange') $('#rateVal').textContent = fmtRate(+e.target.value); if (e.target.id === 'vol') $('#volv').textContent = e.target.value + ' %'; });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'engineSel') { narrator.set({engine: t.value}); voiceDlg(); }
@@ -938,9 +1171,9 @@ narrator.on('state', st => { player.hidden = st === 'idle' && !R.playing; player
 narrator.on('load', meta => { player.hidden = false; $('#playerTitle').textContent = meta.title || ''; $('#playerSub').textContent = ''; });
 narrator.on('item', i => {
   $('#playerSub').textContent = `${i + 1} / ${narrator.items.length} · ${engineLabel()}`;
-  if (R.playing && R.playing.kind === 'doc') { if (R.doc && R.doc.id === R.playing.id) markCurrent(i); POS[R.playing.id] = i; savePos(R.playing.id); }
+  if (R.playing && R.playing.kind === 'doc') { const k = i + (R.playing.off || 0); if (R.doc && R.doc.id === R.playing.id) markCurrent(k); POS[R.playing.id] = k; savePos(R.playing.id); }
 });
-narrator.on('end', () => { if (R.playing && R.playing.kind === 'doc') { POS[R.playing.id] = 0; savePos(R.playing.id); } $('#playerSub').textContent = 'Terminé'; });
+narrator.on('end', () => { if (R.playing && R.playing.kind === 'doc') { if (R.playing.whole) POS[R.playing.id] = 0; savePos(R.playing.id); } $('#playerSub').textContent = R.playing && !R.playing.whole ? 'Partie terminée, bravo !' : 'Terminé'; });
 narrator.on('stop', () => { R.playing = null; player.hidden = true; updateReadBtn(); });
 narrator.on('error', m => toast(m));
 const dl = {};
@@ -1158,6 +1391,7 @@ document.addEventListener('visibilitychange', async () => {
   catch (e) { $('#view').innerHTML = '<p>Stockage indisponible dans ce navigateur (mode privé ?).</p>'; return; }
   await Promise.race([pingServer(), new Promise(r => setTimeout(r, 2500))]);
   route(); checkReminders(); setInterval(checkReminders, 30000);
+  migrateRanges().catch(() => {});
   if (ACC.token) sync();
   $('#dlg').addEventListener('close', async () => { if (SYNC.stale && calm()) { SYNC.stale = false; await loadAll(); route(); } });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
