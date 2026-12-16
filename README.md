@@ -40,6 +40,14 @@ Une application web installable (PWA), **100 % gratuite** : aucun serveur, aucun
 - **Projet Claude par sujet** : on crée un projet sur claude.ai, on y met les docs (bouton de téléchargement) et les instructions (bouton copier), puis on colle son lien dans le sujet. Les liens « Expliquer » s’ouvrent alors dans ce projet ; la demande est aussi copiée dans le presse-papiers.
 - **Projet Claude par défaut** : variable Netlify `CLAUDE_PROJECT_URL` (ou Réglages). Les liens de projet Claude Code (`claude.ai/code/project/…`) sont acceptés.
 
+## Comptes et synchronisation
+
+- **Réglages → Compte** : créer un compte (e-mail + mot de passe) ou se connecter. Sujets, séances, journal, progression, docs (texte lu et fichier d'origine) et positions de lecture sont sauvegardés en ligne et suivent sur chaque appareil connecté.
+- Les données restent aussi sur l'appareil (marche hors ligne). La synchro part quelques secondes après chaque modification, au retour sur l'app et toutes les 5 minutes.
+- Fusion : pour chaque élément, la modification la plus récente gagne ; une suppression gagne sur une modification plus ancienne. À la première connexion, les données de l'appareil sont ajoutées à celles du compte.
+- Fonction Netlify `netlify/functions/compte.mjs` (`/api/compte/…`), stockage Netlify Blobs (store `calendrie-comptes`), rien à configurer. Mots de passe hachés avec scrypt, blocage 15 min après 8 essais ratés.
+- Non synchronisés : clés Gemini, réglages de l'appareil, voix. Pas de récupération de mot de passe par e-mail pour l'instant. Fichiers de plus de 100 Mo : gardés seulement sur l'appareil.
+
 ## Sonnerie de fin de chrono
 
 Quand le chrono arrive à zéro, l'app joue un son au choix (Réglages : sifflet d'arbitre, bips de montre, cloche du dernier tour ou aucun son), une deuxième fois 4 secondes plus tard si la séance n'est pas validée, avec une vibration sur Android. Un curseur règle le volume (100 % = le plus fort possible sans grésiller, grâce à un compresseur et un écrêtage doux). Les sons sont fabriqués par le navigateur (Web Audio), sans fichier. Sur iPhone, le son est débloqué au toucher de « Lancer le chrono » et ne joue pas en mode silencieux.

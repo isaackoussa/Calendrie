@@ -35,10 +35,19 @@ const req = (store, mode, fn) => new Promise((ok, ko) => {
   t.oncomplete = () => ok(r && r.result); t.onerror = () => ko(t.error);
 });
 const all = s => req(s, 'readonly', st => st.getAll());
-const put = (s, o) => req(s, 'readwrite', st => st.put(o));
-const del = (s, id) => req(s, 'readwrite', st => st.delete(id));
-const putMany = (s, arr) => req(s, 'readwrite', st => { arr.forEach(o => st.put(o)); });
-const delMany = (s, ids) => req(s, 'readwrite', st => { ids.forEach(id => st.delete(id)); });
+// Chaque écriture date l'objet (maj) et chaque suppression laisse une trace (TOMB) :
+// c'est ce qui permet de fusionner les données de plusieurs appareils via le compte.
+const lsGet = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const TOMB = lsGet('calendrie.tomb', {});
+const saveTomb = () => lsSet('calendrie.tomb', TOMB);
+const stamp = o => { o.maj = Math.max(Date.now(), (o.maj || 0) + 1); return o; };
+let changed = () => {}; // branché plus bas sur la synchro du compte
+const put = (s, o) => req(s, 'readwrite', st => st.put(stamp(o))).then(r => (changed(), r));
+const del = (s, id) => { TOMB[id] = Date.now(); saveTomb(); return req(s, 'readwrite', st => st.delete(id)).then(r => (changed(), r)); };
+const putMany = (s, arr) => req(s, 'readwrite', st => { arr.forEach(o => st.put(stamp(o))); }).then(r => (arr.length && changed(), r));
+const delMany = (s, ids) => { const t = Date.now(); ids.forEach(id => { TOMB[id] = t; }); if (ids.length) saveTomb();
+  return req(s, 'readwrite', st => { ids.forEach(id => st.delete(id)); }).then(r => (ids.length && changed(), r)); };
 
 const S = {subjects: [], sessions: [], files: [], weekOff: 0};
 const subj = id => S.subjects.find(x => x.id === id);
@@ -239,7 +248,7 @@ async function aiPlan(s, n) {
   for (const [i, d] of docs.entries()) {
     const t = await docText(d);
     if (t) parts.push({text: `--- Document ${i + 1} : ${d.nom} ---\n${t.slice(0, 200000)}`});
-    else if (/^(application\/pdf|image\/)/.test(d.type) && (tot += d.taille) < (myKeys().length ? 18e6 : 4e6)) parts.push({inline_data: {mime_type: d.type, data: await b64(d.blob)}});
+    else if (d.blob && /^(application\/pdf|image\/)/.test(d.type) && (tot += d.taille) < (myKeys().length ? 18e6 : 4e6)) parts.push({inline_data: {mime_type: d.type, data: await b64(d.blob)}});
   }
   const docTxt = docs.length ? `\nDocuments joints (numérotés) : ${docs.map((d, i) => `${i + 1}. ${d.nom}`).join(' ; ')}.
 Le programme doit couvrir CES documents, dans un ordre logique. Pour chaque séance, ajoute "doc" (numéro du document à étudier) et "partie" (chapitre, section ou pages précises).` : '';
@@ -459,7 +468,7 @@ function vDocs() {
 }
 function docEditor(id) {
   const d = id && S.files.find(f => f.id === id);
-  const fill = async () => { if (d) $('#dtxt').value = await d.blob.text(); };
+  const fill = async () => { if (d) $('#dtxt').value = d.blob ? await d.blob.text() : (d.text || ''); };
   dlg(`<h2 style="margin-top:0">${d ? 'Modifier le doc' : 'Nouveau doc'}</h2><form id="docf" data-id="${esc(id || '')}">
   <label for="dt">Titre</label><input id="dt" name="titre" required value="${esc(d ? baseName(d.nom) : '')}" placeholder="Ex. Chapitre 3 — Provisions techniques">
   <label for="dtxt">Contenu</label><textarea id="dtxt" name="texte" class="big" placeholder="Colle ou écris ton cours, tes notes, un plan…"></textarea>
@@ -501,6 +510,7 @@ function docText(f, {force = false} = {}) {
   const needPages = /pdf/.test(f.type) && f.kind === 'pdf' && !f.pageStarts; // anciens docs : on récupère les pages
   if (f.text != null && !force && !needPages) return Promise.resolve(f.text);
   if (extracting.has(f.id)) return extracting.get(f.id);
+  if (!f.blob) return Promise.resolve(null); // fichier pas encore arrivé depuis le compte
   const p = (async () => {
     f.etat = 'lecture'; delete f.err;
     try {
@@ -571,8 +581,8 @@ const claudeLink = (url, label = 'Expliquer avec Claude', cls = '') => `<a class
 const narrator = new window.Narrator();
 const {sentences, detectLang, rankVoices} = window.NarratorUtil;
 const R = {doc: null, playing: null};
-const POS = (() => { try { return JSON.parse(localStorage.getItem('calendrie.pos')) || {}; } catch { return {}; } })();
-const savePos = () => { try { localStorage.setItem('calendrie.pos', JSON.stringify(POS)); } catch {} };
+const POS = lsGet('calendrie.pos', {}), POST = lsGet('calendrie.posT', {}); // position de lecture par doc, et sa date
+const savePos = id => { lsSet('calendrie.pos', POS); if (id) { POST[id] = Date.now(); lsSet('calendrie.posT', POST); changed(true); } };
 const mt = t => window.MathText ? window.MathText.renderInline(t) : esc(t);
 const fmtRate = r => `${Math.round(r * 100) / 100}×`.replace('.', ',');
 function vReader(arg) {
@@ -593,7 +603,7 @@ async function openReader(arg) {
   const text = await docText(d);
   if (location.hash.slice(1) !== 'lire-' + arg) return;
   const m = /^(\d+)-(\d+)$/.exec(rg || ''); R.want = m ? rangeInfo(d, +m[1], +m[2]) : null;
-  if (!text) { $('#docBody').innerHTML = `<p class="warn">${esc(d.err || 'Lecture impossible.')}</p>${aiOn() ? '' : '<p class="muted small">Les photos et PDF scannés demandent Gemini (Réglages).</p>'}`; return; }
+  if (!text) { $('#docBody').innerHTML = `<p class="warn">${esc(d.err || (d.blob ? 'Lecture impossible.' : NOBLOB))}</p>${aiOn() ? '' : '<p class="muted small">Les photos et PDF scannés demandent Gemini (Réglages).</p>'}`; return; }
   buildReader({id: d.id, title: baseName(d.nom), kind: d.kind || docKind(d.type), pages: d.pages, text});
 }
 function buildReader(doc) {
@@ -704,6 +714,7 @@ function voiceDlg() {
 
 function vSettings() {
   return `<h1>Réglages</h1>
+  ${vAccount()}
   <h2>Assistant Gemini</h2>
   <p class="small">${serverAI ? `<b>Prêt sans rien faire :</b> le site a ${serverAI} clé${serverAI > 1 ? 's' : ''} Gemini et passe tout seul à la suivante quand l'une atteint sa limite gratuite.` : 'Aucune clé sur le serveur ici : ajoute la tienne ci-dessous.'}</p>
   <p class="small">Tu peux aussi coller tes propres clés (gratuites sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>), une par ligne. Elles passent en premier, restent dans ce navigateur, et l'app bascule de l'une à l'autre. Pour plus de quota, prends-les dans des projets Google différents.</p>
@@ -728,7 +739,7 @@ function vSettings() {
   <p class="small"><b>Sur ton téléphone et ton ordinateur à la fois :</b> exporte tes séances vers Google Agenda (gratuit). Ses alertes arrivent partout où tu es connecté.</p>
   <button class="hi" data-act="ics">Exporter vers Google Agenda (.ics)</button>
   <p class="muted small">Dans Google Agenda sur ordinateur : Paramètres → Importer et exporter → Importer le fichier.</p>
-  <h2>Sauvegarde</h2><p class="small">Tes données restent sur cet appareil. Pour les retrouver ailleurs, exporte puis importe la sauvegarde.</p>
+  <h2>Sauvegarde</h2><p class="small">${ACC.token ? 'Ton compte sauvegarde déjà tout en ligne. Tu peux aussi garder une copie dans un fichier.' : 'Sans compte, tes données restent sur cet appareil. Pour les garder ailleurs, exporte puis importe la sauvegarde, ou crée un compte (en haut).'}</p>
   <div class="row"><button data-act="backup">Exporter la sauvegarde</button><label class="btn">Importer<input type="file" accept=".json" hidden id="restore"></label></div>`;
 }
 
@@ -956,10 +967,10 @@ Journal de l'utilisateur :\n${notes || '(vide)'}\nLiens enregistrés : ${(s.lien
   const contents = s.chat.slice(-20).map(m => ({role: m.role, parts: [{text: m.text}]}));
   try {
     if ($('#withFiles') && $('#withFiles').checked) {
-      const fs = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)].filter(f => /^(application\/pdf|image\/|text\/)/.test(f.type)); let tot = 0;
-      for (const f of fs) { const t = f.lib ? await docText(f) : (/^text\//.test(f.type) ? await f.blob.text() : '');
+      const fs = [...docsOf(s), ...S.files.filter(f => f.subjectId === id)].filter(f => (f.blob || f.text) && /^(application\/pdf|image\/|text\/)/.test(f.type)); let tot = 0;
+      for (const f of fs) { const t = f.lib ? await docText(f) : (/^text\//.test(f.type) && f.blob ? await f.blob.text() : '');
         if (t) { contents[contents.length - 1].parts.unshift({text: `--- ${f.nom} ---\n${t.slice(0, 150000)}`}); continue; }
-        if ((tot += f.taille) > (myKeys().length ? 15e6 : 4e6)) break; contents[contents.length - 1].parts.unshift({inline_data: {mime_type: f.type, data: await b64(f.blob)}}); }
+        if (!f.blob || (tot += f.taille) > (myKeys().length ? 15e6 : 4e6)) continue; contents[contents.length - 1].parts.unshift({inline_data: {mime_type: f.type, data: await b64(f.blob)}}); }
     }
     s.chat.push({role: 'model', text: await gemini(contents, {system})});
   } catch (e) { s.chat.pop(); toast(e.message); }
@@ -969,6 +980,17 @@ Journal de l'utilisateur :\n${notes || '(vide)'}\nLiens enregistrés : ${(s.lien
 async function act(a, el) {
   const id = el.dataset.id;
   if (a === 'close') return closeDlg();
+  if (a === 'accsync') { el.disabled = true; await sync({loud: true}); el.disabled = false; return; }
+  if (a === 'acclogout') return dlg(`<h2 style="margin-top:0">Se déconnecter ?</h2><p>Tes données restent sur ton compte. Sur cet appareil, tu peux les garder (pratique hors ligne) ou les effacer (ordinateur partagé).</p>
+    <div class="row"><button class="pri" data-act="acclogout2">Garder sur cet appareil</button><button class="danger" data-act="acclogout3">Effacer de cet appareil</button><button data-act="close">Annuler</button></div>`);
+  if (a === 'acclogout2' || a === 'acclogout3') return accLogout(a === 'acclogout3');
+  if (a === 'accdel') return dlg(`<h2 style="margin-top:0">Supprimer le compte ?</h2><p>Tout ce qui est sauvegardé en ligne sera effacé pour de bon. Les données présentes sur cet appareil restent.</p>
+    <label for="accDelPw">Ton mot de passe</label><input id="accDelPw" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="pri danger" data-act="accdel2">Supprimer définitivement</button><button data-act="close">Annuler</button></div>`);
+  if (a === 'accdel2') { el.disabled = true;
+    try { await api('', {method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mdp: $('#accDelPw').value})}); }
+    catch (e) { el.disabled = false; return toast(e.message); }
+    for (const k of Object.keys(ACC)) delete ACC[k]; saveAcc(); closeDlg(); route(); return toast('Compte supprimé. Les données restent sur cet appareil.'); }
   if (a === 'new') return newForm();
   if (a === 'docedit') return docEditor(id);
   if (a === 'plandocs') return newForm([...(S.sel || [])]);
@@ -995,7 +1017,7 @@ async function act(a, el) {
   if (a === 'ask') return ask(id, el.dataset.q);
   if (a === 'explain') { const x = S.sessions.find(y => y.id === id); closeDlg(); location.hash = 'sujet-' + x.subjectId; route(); return ask(x.subjectId, `Explique-moi la séance « ${x.titre} » : ${x.contenu}` + (x.notes.flou ? ` Ce qui reste flou pour moi : ${x.notes.flou}` : '')); }
   if (a === 'dellink') { const s = subj(id); s.liens.splice(+el.dataset.i, 1); await put('subjects', s); return route(); }
-  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && !el.dataset.raw) { closeDlg(); location.hash = 'lire-' + f.id; return; } window.open(URL.createObjectURL(f.blob), '_blank'); return; }
+  if (a === 'openfile') { const f = S.files.find(y => y.id === el.dataset.fid); if (f.lib && !el.dataset.raw) { closeDlg(); location.hash = 'lire-' + f.id; return; } if (!f.blob) return toast(NOBLOB); window.open(URL.createObjectURL(f.blob), '_blank'); return; }
   if (a === 'read') return readBtn();
   if (a === 'playrange') return R.range && playDoc(R.range.a);
   if (a === 'claudesel') { const d = R.doc; if (!d) return;
@@ -1015,7 +1037,7 @@ async function act(a, el) {
     return toast(v ? 'Projet par défaut enregistré.' : serverProj ? 'Le projet du site est utilisé.' : 'Plus de projet par défaut.'); }
   if (a === 'projinstr') { const s = subj(id); await copyText(projInstructions(s)); return toast('Instructions copiées : colle-les dans « Instructions du projet » sur Claude.'); }
   if (a === 'projdocs') { const s = subj(id), docs = docsOf(s); if (!docs.length) return toast('Aucun doc lié à ce sujet.');
-    for (const [i, d] of docs.entries()) setTimeout(() => { const t = d.text; if (t && !/pdf/.test(d.type)) download(baseName(d.nom) + '.md', t, 'text/markdown'); else { const l = document.createElement('a'); l.href = URL.createObjectURL(d.blob); l.download = d.nom; document.body.append(l); l.click(); l.remove(); } }, i * 400);
+    for (const [i, d] of docs.entries()) setTimeout(() => { const t = d.text; if (t && !/pdf/.test(d.type)) download(baseName(d.nom) + '.md', t, 'text/markdown'); else if (d.blob) { const l = document.createElement('a'); l.href = URL.createObjectURL(d.blob); l.download = d.nom; document.body.append(l); l.click(); l.remove(); } }, i * 400);
     return toast(`${docs.length} doc${docs.length > 1 ? 's' : ''} téléchargé${docs.length > 1 ? 's' : ''} : ajoute-les dans « Fichiers du projet » sur Claude.`); }
   if (a === 'voice') return voiceDlg();
   if (a === 'testvoice') { narrator.load([{text: 'Bonjour ! Je suis la voix qui va te lire tes cours. Est-ce que ce ton te convient ?'}], {title: 'Test de la voix', lang: 'fr'}); R.playing = {kind: 'test'}; return narrator.playFrom(0); }
@@ -1032,7 +1054,7 @@ async function act(a, el) {
   if (a === 'notif') { if (!('Notification' in window)) return toast('Ce navigateur ne gère pas les notifications.');
     const p = await Notification.requestPermission(); set.notif = p === 'granted'; set.lead = +$('#lead').value || 0; saveSet(); route(); return toast(set.notif ? 'Notifications activées.' : 'Notifications refusées par le navigateur.'); }
   if (a === 'ics') { set.lead = +$('#lead').value || 0; saveSet(); return download('calendrie.ics', ics(), 'text/calendar'); }
-  if (a === 'backup') { const files = await Promise.all(S.files.map(async f => ({...f, blob: await b64(f.blob)})));
+  if (a === 'backup') { const files = await Promise.all(S.files.filter(f => f.blob).map(async f => ({...f, blob: await b64(f.blob)})));
     return download('calendrie-sauvegarde.json', JSON.stringify({v: 1, subjects: S.subjects, sessions: S.sessions, files}), 'application/json'); }
 }
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type})); a.download = name; document.body.append(a); a.click(); a.remove(); }
@@ -1086,13 +1108,14 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, fd = new FormData(f);
+  if (f.id === 'accf') return accSubmit(f, (e.submitter && e.submitter.value) || 'connexion');
   try {
     if (f.id === 'newf') { $('#go').disabled = true; $('#go').textContent = 'Gemini prépare le programme…';
       if (fd.get('ai') === 'on') { $('#dlg').scrollTop = 0; f.insertAdjacentHTML('afterbegin', `<div class="reading" aria-live="polite"><span class="dsheet scan" aria-hidden="true"><i></i><i></i><i></i><b></b></span><p>${fd.get('docs') ? 'Gemini lit tes docs et découpe le programme…' : 'Gemini prépare ton programme…'}</p></div>`); }
       await createSubject(fd); S.sel = new Set(); }
     if (f.id === 'docf') { const txt = fd.get('texte'), nom = fd.get('titre').trim() + '.md', blob = new Blob([txt], {type: 'text/markdown'});
       let d = f.dataset.id && S.files.find(x => x.id === f.dataset.id);
-      if (d) Object.assign(d, {nom, blob, taille: blob.size, text: txt.trim(), kind: 'note'}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now(), text: txt.trim(), kind: 'note'}; S.files.push(d); }
+      if (d) Object.assign(d, {nom, blob, bv: uid(), taille: blob.size, text: txt.trim(), kind: 'note'}); else { d = {id: uid(), subjectId: null, lib: true, nom, type: 'text/markdown', taille: blob.size, blob, cree: Date.now(), text: txt.trim(), kind: 'note'}; S.files.push(d); }
       await put('files', d); closeDlg(); route(); toast('Doc enregistré.'); }
     if (f.id === 'editf') await saveEditPlan(f);
     if (f.id === 'askf') { const q = $('#q').value; await ask(f.dataset.id, q); }
@@ -1114,6 +1137,8 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'restore' && e.target.files[0]) {
     try { const j = JSON.parse(await e.target.files[0].text());
       const files = await Promise.all((j.files || []).map(async f => ({...f, blob: await (await fetch(`data:${f.type};base64,${f.blob}`)).blob()})));
+      const keep = new Set([...(j.subjects || []), ...(j.sessions || []), ...files].map(o => o.id)), t = Date.now();
+      [...S.subjects, ...S.sessions, ...S.files].forEach(o => { if (!keep.has(o.id)) TOMB[o.id] = t; }); saveTomb();
       for (const s of ['subjects', 'sessions', 'files']) await req(s, 'readwrite', st => st.clear());
       await putMany('subjects', j.subjects || []); await putMany('sessions', j.sessions || []); await putMany('files', files);
       Object.assign(S, {subjects: j.subjects || [], sessions: j.sessions || [], files}); location.hash = 'aujourdhui'; route(); toast('Sauvegarde importée.');
@@ -1146,9 +1171,9 @@ narrator.on('state', st => { player.hidden = st === 'idle' && !R.playing; player
 narrator.on('load', meta => { player.hidden = false; $('#playerTitle').textContent = meta.title || ''; $('#playerSub').textContent = ''; });
 narrator.on('item', i => {
   $('#playerSub').textContent = `${i + 1} / ${narrator.items.length} · ${engineLabel()}`;
-  if (R.playing && R.playing.kind === 'doc') { const k = i + (R.playing.off || 0); if (R.doc && R.doc.id === R.playing.id) markCurrent(k); POS[R.playing.id] = k; savePos(); }
+  if (R.playing && R.playing.kind === 'doc') { const k = i + (R.playing.off || 0); if (R.doc && R.doc.id === R.playing.id) markCurrent(k); POS[R.playing.id] = k; savePos(R.playing.id); }
 });
-narrator.on('end', () => { if (R.playing && R.playing.kind === 'doc') { if (R.playing.whole) POS[R.playing.id] = 0; savePos(); } $('#playerSub').textContent = R.playing && !R.playing.whole ? 'Partie terminée, bravo !' : 'Terminé'; });
+narrator.on('end', () => { if (R.playing && R.playing.kind === 'doc') { if (R.playing.whole) POS[R.playing.id] = 0; savePos(R.playing.id); } $('#playerSub').textContent = R.playing && !R.playing.whole ? 'Partie terminée, bravo !' : 'Terminé'; });
 narrator.on('stop', () => { R.playing = null; player.hidden = true; updateReadBtn(); });
 narrator.on('error', m => toast(m));
 const dl = {};
@@ -1176,6 +1201,172 @@ addEventListener('keydown', e => {
 document.addEventListener('dragleave', e => { const d = e.target.closest && e.target.closest('#drop'); if (d && !d.contains(e.relatedTarget)) d.classList.remove('over'); });
 document.addEventListener('drop', e => { const d = e.target.closest && e.target.closest('#drop'); if (!d) return; e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer.files.length) addLibFiles([...e.dataTransfer.files]); });
 
+/* ---------- compte : sauvegarde en ligne et synchro entre appareils ----------
+   Les données restent d'abord sur l'appareil (IndexedDB). Connecté, l'app envoie un instantané
+   (sujets, séances, journal, docs lus, positions de lecture) au compte et le fusionne avec celui
+   des autres appareils : pour chaque élément, la version modifiée le plus récemment gagne, et une
+   suppression gagne sur une modification plus ancienne. Les fichiers d'origine suivent à part. */
+const ACC = lsGet('calendrie.compte', {}); // {token, email, rev, dirty, last, upl: {fileId: version envoyée}}
+const saveAcc = () => lsSet('calendrie.compte', ACC);
+const NOBLOB = 'Ce fichier arrive depuis ton compte, réessaie dans un instant.';
+const SYNC = {busy: null, again: false, timer: 0, err: ''};
+const PART = 4 * 1024 * 1024, MAX_FILE = 100 * 1024 * 1024;
+changed = (soft = false) => { if (!ACC.token) return; if (!soft) { ACC.dirty = (ACC.dirty || 0) + 1; saveAcc(); } else SYNC.pos = true; syncSoon(soft ? 15000 : 2500); };
+function syncSoon(ms = 2500) { if (!ACC.token || SYNC.timer) return; SYNC.timer = setTimeout(() => { SYNC.timer = 0; sync().catch(() => {}); }, ms); }
+async function api(path, {method = 'GET', body, headers = {}, raw = false} = {}) {
+  const r = await fetch('/api/compte/' + path, {method, body, headers: {...(ACC.token ? {Authorization: 'Bearer ' + ACC.token} : {}), ...headers}});
+  if (r.status === 401 && ACC.token) { Object.assign(ACC, {token: '', rev: null}); saveAcc(); paintAcc(); }
+  if (raw) return r;
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || (r.status === 404 ? 'Comptes indisponibles ici : le site doit être hébergé sur Netlify.' : `Erreur ${r.status}`)); e.status = r.status; throw e; }
+  return j;
+}
+const gz = async txt => {
+  if (!('CompressionStream' in window)) return {body: new Blob([txt]), gz: '0'};
+  return {body: await new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream('gzip'))).blob(), gz: '1'};
+};
+const ungz = async (buf, z) => z ? new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(buf);
+const fileMeta = f => { const {blob, etat, ...m} = f; return m; };
+async function localSnap() {
+  const [subjects, sessions, files] = await Promise.all([all('subjects'), all('sessions'), all('files')]);
+  return {v: 1, subjects, sessions, files: files.map(fileMeta), tomb: {...TOMB}, pos: {...POS}, posT: {...POST}};
+}
+// fusion : par élément, le plus récent gagne ; les traces de suppression de plus de 120 jours sont oubliées
+function merge(a, b) {
+  const tomb = {...a.tomb}, old = Date.now() - 120 * 864e5;
+  for (const [id, t] of Object.entries(b.tomb || {})) if (!(tomb[id] >= t)) tomb[id] = t;
+  for (const id in tomb) if (tomb[id] < old) delete tomb[id];
+  const pick = (x, y) => { const m = new Map(x.map(o => [o.id, o])); for (const o of y || []) { const c = m.get(o.id); if (!c || (o.maj || 0) > (c.maj || 0)) m.set(o.id, o); }
+    return [...m.values()].filter(o => !(tomb[o.id] >= (o.maj || 0))); };
+  const pos = {...a.pos}, posT = {...a.posT};
+  for (const [id, t] of Object.entries(b.posT || {})) if (!(posT[id] >= t)) { posT[id] = t; pos[id] = b.pos[id]; }
+  return {v: 1, subjects: pick(a.subjects, b.subjects), sessions: pick(a.sessions, b.sessions), files: pick(a.files, b.files), tomb, pos, posT};
+}
+// applique la fusion à la base locale sans écraser ce qui aurait été modifié entre-temps
+async function applyLocal(m) {
+  let n = 0;
+  for (const store of ['subjects', 'sessions', 'files']) {
+    const want = new Map(m[store].map(o => [o.id, o]));
+    await req(store, 'readwrite', st => { const c = st.openCursor(); const seen = new Set();
+      c.onsuccess = () => { const cur = c.result;
+        if (cur) { const o = cur.value, w = want.get(o.id); seen.add(o.id);
+          if (!w) { if (m.tomb[o.id] >= (o.maj || 0)) { cur.delete(); n++; } }
+          else if ((w.maj || 0) > (o.maj || 0)) { const x = {...w}; if (store === 'files' && o.blob && (o.bv || '0') === (x.bv || '0')) x.blob = o.blob; cur.update(x); n++; }
+          return cur.continue(); }
+        for (const [id, w] of want) if (!seen.has(id)) { st.put({...w}); n++; } }; });
+  }
+  for (const [id, t] of Object.entries(m.posT)) if (!(POST[id] >= t)) { POST[id] = t; POS[id] = m.pos[id]; n++; }
+  Object.keys(TOMB).forEach(k => delete TOMB[k]); Object.assign(TOMB, m.tomb); saveTomb(); lsSet('calendrie.pos', POS); lsSet('calendrie.posT', POST);
+  return n;
+}
+async function pushSnap(snap, base) {
+  const {body, gz: z} = await gz(JSON.stringify(snap));
+  const r = await api('donnees', {method: 'PUT', body, raw: true, headers: {'X-Gz': z, ...(base ? {'If-Match': base} : {})}});
+  if (r.status === 409) return null;
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
+  return j.etag;
+}
+async function syncData() {
+  for (let tries = 0; tries < 5; tries++) {
+    const dirty = ACC.dirty || 0, pos = SYNC.pos; SYNC.pos = false;
+    const r = await api('donnees', {raw: true, headers: ACC.rev ? {'If-None-Match': ACC.rev} : {}});
+    if (!r.ok && r.status !== 304) { const j = await r.json().catch(() => ({})); throw new Error(j.error || (r.status === 404 ? 'Comptes indisponibles ici : le site doit être hébergé sur Netlify.' : `Erreur ${r.status}`)); }
+    let snap = await localSnap(), base = null, got = 0;
+    if (r.status === 304) { if (!dirty && !pos) return 0; base = ACC.rev; }
+    else if (r.status === 200) { base = r.headers.get('etag');
+      const remote = JSON.parse(await ungz(await r.arrayBuffer(), r.headers.get('x-gz') === '1'));
+      snap = merge(snap, remote); got = await applyLocal(snap);
+      if (!dirty && !pos && !ACC.first) { ACC.rev = base; saveAcc(); return got; } }
+    const etag = await pushSnap(snap, base);
+    if (!etag) { ACC.rev = null; continue; } // un autre appareil est passé entre-temps : on refusionne
+    Object.assign(ACC, {rev: etag, first: false}); if ((ACC.dirty || 0) === dirty) ACC.dirty = 0; saveAcc();
+    return got;
+  }
+  throw new Error('Synchro encombrée, nouvel essai bientôt.');
+}
+async function syncFiles() {
+  const files = await all('files'), upl = ACC.upl || (ACC.upl = {});
+  for (const id of Object.keys(upl)) if (TOMB[id]) { await api('fichier/' + encodeURIComponent(id), {method: 'DELETE'}).catch(() => {}); delete upl[id]; saveAcc(); }
+  let got = 0;
+  for (const f of files) {
+    const bv = f.bv || '0';
+    if (f.blob && upl[f.id] !== bv) {
+      if (f.blob.size > MAX_FILE) { if (!SYNC.warned) { SYNC.warned = 1; toast(`« ${f.nom} » dépasse 100 Mo : il reste seulement sur cet appareil.`); } continue; }
+      const parts = Math.max(1, Math.ceil(f.blob.size / PART));
+      for (let n = 0; n < parts; n++)
+        await api(`fichier/${encodeURIComponent(f.id)}?n=${n}&parts=${parts}&bv=${encodeURIComponent(bv)}&type=${encodeURIComponent(f.type || '')}`, {method: 'PUT', body: f.blob.slice(n * PART, (n + 1) * PART)});
+      upl[f.id] = bv; saveAcc();
+    } else if (!f.blob) {
+      const r0 = await api(`fichier/${encodeURIComponent(f.id)}?n=0`, {raw: true});
+      if (!r0.ok) continue; // pas encore envoyé par l'autre appareil
+      if (r0.headers.get('x-bv') !== bv) continue;
+      const parts = +r0.headers.get('x-parts') || 1, bufs = [await r0.arrayBuffer()];
+      for (let n = 1; n < parts; n++) { const r = await api(`fichier/${encodeURIComponent(f.id)}?n=${n}`, {raw: true}); if (!r.ok) throw new Error('Téléchargement interrompu.'); bufs.push(await r.arrayBuffer()); }
+      const blob = new Blob(bufs, {type: f.type || r0.headers.get('x-type') || ''});
+      await req('files', 'readwrite', st => { const g = st.get(f.id); g.onsuccess = () => { const o = g.result; if (o && !o.blob && (o.bv || '0') === bv) { o.blob = blob; delete o.err; st.put(o); } }; });
+      const mem = S.files.find(x => x.id === f.id); if (mem && !mem.blob) { mem.blob = blob; delete mem.err; }
+      upl[f.id] = bv; saveAcc(); got++;
+    }
+  }
+  return got;
+}
+// rafraîchit l'écran seulement si on ne coupe rien (dialogue ouvert, saisie en cours, planning ou lecture de doc)
+const calm = () => !$('#dlg').open && !extracting.size && !busy && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#view input, #view textarea, #view select'));
+async function sync({loud = false} = {}) {
+  if (!ACC.token) return;
+  if (SYNC.busy) { SYNC.again = true; return SYNC.busy; }
+  SYNC.busy = (async () => {
+    paintAcc('Synchronisation…');
+    try {
+      const got = await syncData();
+      if (got && calm()) { await loadAll(); route(); } else if (got) SYNC.stale = true;
+      const files = await syncFiles();
+      if (files && calm() && /^(docs|lire-|sujet-)/.test(location.hash.slice(1))) route();
+      ACC.last = Date.now(); SYNC.err = ''; saveAcc();
+      if (loud) toast(got ? 'Synchronisé : les données des autres appareils sont arrivées.' : 'Tout est à jour.');
+    } catch (e) { SYNC.err = navigator.onLine === false ? 'Hors ligne : la synchro reprendra au retour du réseau.' : e.message; if (loud) toast(SYNC.err); }
+    finally { SYNC.busy = null; paintAcc(); if (SYNC.again) { SYNC.again = false; syncSoon(500); } }
+  })();
+  return SYNC.busy;
+}
+const fmtSync = t => !t ? 'jamais' : new Date(t).toDateString() === new Date().toDateString() ? 'à ' + new Date(t).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'}) : 'le ' + new Date(t).toLocaleDateString('fr-FR', {day: 'numeric', month: 'long'});
+function accStatus(now) { return now || (SYNC.err ? `<span class="warn">${esc(SYNC.err)}</span>` : `Dernière synchro ${fmtSync(ACC.last)}${ACC.dirty ? ' · modifications en attente' : ''}`); }
+function paintAcc(now) { const e = $('#accState'); if (e) e.innerHTML = accStatus(now); const b = $('#accBadge'); if (b) b.classList.toggle('on', !!ACC.token); }
+function vAccount() {
+  if (ACC.token) return `<h2>Compte</h2><div class="acc on"><p><b>${esc(ACC.email)}</b><br><span class="muted small" id="accState">${accStatus()}</span></p>
+  <p class="small">Tes sujets, séances, journal, docs et positions de lecture sont sauvegardés sur ton compte. Connecte-toi avec le même e-mail sur ton téléphone ou ton ordinateur : tout se retrouve, et chaque appareil garde une copie pour marcher hors ligne.</p>
+  <div class="row"><button class="pri" data-act="accsync">Synchroniser maintenant</button><button data-act="acclogout">Se déconnecter</button><button class="link" data-act="accdel">Supprimer le compte</button></div></div>`;
+  return `<h2>Compte</h2><form class="acc" id="accf" autocomplete="on">
+  <p class="small">Crée un compte pour sauvegarder tes données et ta progression en ligne et les retrouver sur tous tes appareils. Sans compte, tout reste seulement dans ce navigateur.</p>
+  <div class="grid2"><div><label for="accEmail">E-mail</label><input id="accEmail" name="email" type="email" autocomplete="username" required></div>
+  <div><label for="accPw">Mot de passe (8 caractères min.)</label><input id="accPw" name="mdp" type="password" autocomplete="current-password" minlength="8" required></div></div>
+  <div class="row" style="margin-top:14px"><button class="go" name="mode" value="connexion">Se connecter</button><button name="mode" value="inscription">Créer un compte</button></div>
+  <p class="muted small">Les données déjà sur cet appareil sont ajoutées au compte. Garde bien ton mot de passe : il n'y a pas encore de récupération par e-mail.</p></form>`;
+}
+async function accSubmit(f, mode) {
+  const email = f.email.value.trim(), mdp = f.mdp.value;
+  if (!email || mdp.length < 8) return toast('Entre ton e-mail et un mot de passe de 8 caractères au moins.');
+  f.querySelectorAll('button').forEach(b => { b.disabled = true; }); 
+  try {
+    const j = await api(mode, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email, mdp})});
+    Object.assign(ACC, {token: j.token, email: j.email, rev: null, dirty: 1, first: true, last: 0, upl: {}}); saveAcc();
+    route(); toast(mode === 'inscription' ? 'Compte créé. Envoi de tes données…' : 'Connecté. Récupération de tes données…');
+    await sync({loud: true});
+  } catch (e) { toast(e.message); f.querySelectorAll('button').forEach(b => { b.disabled = false; }); }
+}
+async function accLogout(wipe) {
+  if (!wipe && ACC.dirty) await sync().catch(() => {});
+  await api('deconnexion', {method: 'POST'}).catch(() => {});
+  for (const k of Object.keys(ACC)) delete ACC[k]; saveAcc();
+  if (wipe) { for (const s of ['subjects', 'sessions', 'files']) await req(s, 'readwrite', st => st.clear());
+    for (const k of ['calendrie.tomb', 'calendrie.pos', 'calendrie.posT']) localStorage.removeItem(k);
+    Object.keys(TOMB).forEach(k => delete TOMB[k]); Object.keys(POS).forEach(k => delete POS[k]); Object.keys(POST).forEach(k => delete POST[k]);
+    Object.assign(S, {subjects: [], sessions: [], files: []}); }
+  closeDlg(); route(); toast(wipe ? 'Déconnecté, cet appareil est vidé. Tes données restent sur ton compte.' : 'Déconnecté. Les données restent sur cet appareil.');
+}
+addEventListener('online', () => syncSoon(1000));
+setInterval(() => { if (document.visibilityState === 'visible') syncSoon(0); }, 5 * 60e3);
+
 // Recharge l'état depuis la base, enlève les séances dont le sujet n'existe plus et répare les accents mal décodés.
 async function loadAll() {
   [S.subjects, S.sessions, S.files] = await Promise.all([all('subjects'), all('sessions'), all('files')]);
@@ -1189,8 +1380,11 @@ async function loadAll() {
 }
 // Un autre onglet a pu changer les données : on recharge en revenant sur l'app.
 document.addEventListener('visibilitychange', async () => {
-  if (document.visibilityState !== 'visible' || !DB || $('#dlg').open || extracting.size || busy) return;
-  try { await loadAll(); route(); } catch {}
+  if (document.visibilityState === 'hidden' && ACC.token && ACC.dirty) { sync().catch(() => {}); return; }
+  if (document.visibilityState !== 'visible' || !DB) return;
+  syncSoon(0);
+  if ($('#dlg').open || extracting.size || busy) return;
+  try { await loadAll(); route(); SYNC.stale = false; } catch {}
 });
 (async () => {
   try { DB = await openDB(); const n = await loadAll(); if (n) setTimeout(() => toast(`${n} séance${n > 1 ? 's' : ''} sans sujet retirée${n > 1 ? 's' : ''} du calendrier.`), 800); }
@@ -1198,6 +1392,8 @@ document.addEventListener('visibilitychange', async () => {
   await Promise.race([pingServer(), new Promise(r => setTimeout(r, 2500))]);
   route(); checkReminders(); setInterval(checkReminders, 30000);
   migrateRanges().catch(() => {});
+  if (ACC.token) sync();
+  $('#dlg').addEventListener('close', async () => { if (SYNC.stale && calm()) { SYNC.stale = false; await loadAll(); route(); } });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 }
